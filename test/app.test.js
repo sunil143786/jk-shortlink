@@ -28,14 +28,19 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  const origin='https://jk.example';
  const pending=[];
  const req=(path,opts={})=>worker.fetch(new Request(origin+path,opts),env,{waitUntil(p){pending.push(p)}});
- const form=(path,fields,cookie='')=>req(path,{method:'POST',headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields)});
+ const form=(path,fields,cookie='',extra={})=>req(path,{method:'POST',headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded',...extra},body:new URLSearchParams(fields)});
  const get=(path,cookie='')=>req(path,{headers:{cookie}});
  const csrf=async(cookie)=>{const html=await (await get('/dashboard',cookie)).text();return html.match(/name="csrf" value="([a-f0-9]+)"/)[1]};
  const session=r=>r.headers.get('set-cookie').split(';')[0];
  assert.equal((await get('/health')).status,200);
  assert.equal((await get('/')).status,200);
+ assert.equal((await get('/login')).headers.get('referrer-policy'),'same-origin');
  assert.equal((await form('/signup',{username:'member1',password:'member-password-123'})).status,403);
- let ownerRes=await form('/login',{username:'mrjk',password:env.OWNER_PASSWORD});
+ const ownerFields={username:'mrjk',password:env.OWNER_PASSWORD};
+ for(const extra of [{origin:'null'},{origin:'null','sec-fetch-site':'cross-site'},{origin:'null','sec-fetch-site':'same-site'},{origin:'https://evil.example','sec-fetch-site':'same-origin'}]){
+  assert.equal((await form('/login',ownerFields,'',extra)).status,403);
+ }
+ let ownerRes=await form('/login',ownerFields,'',{origin:'null','sec-fetch-site':'same-origin'});
  assert.equal(ownerRes.status,303);
  const owner=session(ownerRes), ownerCsrf=await csrf(owner);
  assert.equal((await form('/admin/signup',{csrf:ownerCsrf,open:'1'},owner)).status,303);
