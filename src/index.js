@@ -37,7 +37,7 @@ function cookie(value,age){return 'jk_session='+value+'; Path=/; HttpOnly; Secur
 function headers(extra={}){
  return {'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','permissions-policy':'camera=(), microphone=(), geolocation=()','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...extra};
 }
-function page(body,title='Home',user=null,status=200,notice='',error=false,extra={}){return new Response(layout(title,body,user,notice,error),{status,headers:headers({'content-type':'text/html; charset=utf-8',...extra})});}
+function page(body,title='Home',user=null,status=200,notice='',error=false,extra={}){return new Response(layout(title,body,user,notice,error),{status,headers:headers({'content-type':'text/html; charset=utf-8','referrer-policy':'same-origin',...extra})});}
 function json(value,status=200){return new Response(JSON.stringify(value),{status,headers:headers({'content-type':'application/json; charset=utf-8'})});}
 function go(path,extra={}){return new Response(null,{status:303,headers:headers({location:path,...extra})});}
 let initPromise=null;
@@ -56,7 +56,14 @@ async function readForm(req){
  const text=await req.text();if(text.length>12000)throw Error('Request too large.');
  return Object.fromEntries(new URLSearchParams(text));
 }
-function sameOrigin(req,u){return req.headers.get('origin')===u.origin;}
+function sameOrigin(req,u){
+ const origin=req.headers.get('origin'), site=req.headers.get('sec-fetch-site');
+ // A browser may send Origin: null under a no-referrer privacy policy.
+ // Accept that case only with browser-generated same-origin Fetch Metadata.
+ if(site==='cross-site'||site==='same-site')return false;
+ if(origin!==null&&origin!=='null')return origin===u.origin;
+ return site==='same-origin';
+}
 async function current(req,env){
  const val=(req.headers.get('cookie')||'').match(/(?:^|;\s*)jk_session=([a-f0-9]{64})(?:;|$)/)?.[1];
  if(!val)return null;
