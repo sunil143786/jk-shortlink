@@ -33,7 +33,22 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  const csrf=async(cookie)=>{const html=await (await get('/dashboard',cookie)).text();return html.match(/name="csrf" value="([a-f0-9]+)"/)[1]};
  const session=r=>r.headers.get('set-cookie').split(';')[0];
  assert.equal((await get('/health')).status,200);
- assert.equal((await get('/')).status,200);
+ const home=await get('/');
+ assert.equal(home.status,200);
+ const homeHtml=await home.text();
+ assert.match(homeHtml,/src="\/ads\/300x250"/);
+ assert.match(homeHtml,/src="\/ads\/320x50"/);
+ assert.doesNotMatch(homeHtml,/bauval\.org/);
+ assert.match(home.headers.get('content-security-policy'),/frame-src 'self'/);
+ for(const [size,key] of [['300x250','f50e9af8bc7c727f7e6fafd4580cea94'],['320x50','60a9e7b521fdf8baa542dfb9ef11505a']]){
+  const ad=await get('/ads/'+size);
+  assert.equal(ad.status,200);
+  assert.ok((await ad.text()).includes('https://bauval.org/22/'+key));
+  assert.match(ad.headers.get('content-security-policy'),/sandbox allow-scripts allow-popups/);
+  assert.doesNotMatch(ad.headers.get('content-security-policy'),/allow-same-origin|allow-top-navigation/);
+  assert.equal(ad.headers.get('x-frame-options'),null);
+ }
+ assert.doesNotMatch(await (await get('/login')).text(),/\/ads\/|bauval\.org/);
  assert.equal((await get('/login')).headers.get('referrer-policy'),'same-origin');
  assert.equal((await form('/signup',{username:'member1',password:'member-password-123'})).status,403);
  const ownerFields={username:'mrjk',password:env.OWNER_PASSWORD};
@@ -43,6 +58,8 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  let ownerRes=await form('/login',ownerFields,'',{origin:'null','sec-fetch-site':'same-origin'});
  assert.equal(ownerRes.status,303);
  const owner=session(ownerRes), ownerCsrf=await csrf(owner);
+ assert.doesNotMatch(await (await get('/dashboard',owner)).text(),/\/ads\/|bauval\.org/);
+ assert.doesNotMatch(await (await get('/admin',owner)).text(),/\/ads\/|bauval\.org/);
  assert.equal((await form('/admin/signup',{csrf:ownerCsrf,open:'1'},owner)).status,303);
  let memberRes=await form('/signup',{username:'member1',password:'member-password-123'});
  assert.equal(memberRes.status,303);
