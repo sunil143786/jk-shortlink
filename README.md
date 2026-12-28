@@ -1,1 +1,38 @@
-# jk-shortlink
+# JK ShortLink
+
+A standalone Cloudflare Workers + D1 project. Direct short links, account login, custom aliases, country analytics, API keys, owner moderation, and abuse reporting. Earning mode is intentionally disabled: no ad network approval, no real revenue, no payouts or fake balances.
+
+## Free deployment from your phone
+
+1. Cloudflare dashboard → Workers & Pages → Create application → Import a repository. Choose **sunil143786/jk-shortlink** and the **main** branch.
+2. Use Workers (not a static-only Pages site). Worker name: `jk-shortlink`. Root directory: repository root. Build command: leave empty. Deploy command: `npx wrangler deploy`. The pinned major Wrangler 4, minimum 4.45, supports automatic D1 provisioning from the database name in wrangler.jsonc. Stay on the Free plan; do not add paid resources.
+3. Once the deployment succeeds, open the worker's **Settings → Variables and Secrets**. Add two **Secret** variables, not plain variables:
+   - `OWNER_PASSWORD`: your own unique high-entropy password, at least 16 characters.
+   - `APP_SECRET`: a separate random value of at least 32 characters. Use a password manager generator (choose 48+ characters). Never share either secret in chat, commit it, or paste it into screenshots.
+4. Check **Bindings**: D1 `DB` must point to `jk-shortlink-db`. If automatic provisioning fails, create a free D1 database named `jk-shortlink-db` and bind it as `DB` to the Worker. Database schema is created on the first configured request. Alternatively run the statements in `migrations/0001_initial.sql` once in the D1 console.
+5. Open the displayed workers.dev URL. Login with username `mrjk` and your OWNER_PASSWORD. Visit **Owner**. Public signup starts closed; review the abuse controls first, then use the registration switch if you are ready to moderate public links.
+6. Create one legitimate test link from your dashboard, open it in a separate browser, check Analytics, and disable the test link. Check /health for configuration status.
+
+If the UI asks you to pay, stop rather than upgrading. Free plans have request, CPU and D1 quotas; when quotas are exceeded, requests may fail until quotas reset. The project does not automatically upgrade your plan.
+
+## Local development
+
+Node 22+:
+```sh
+npm install
+npm test
+```
+For a local Workers test, create `.dev.vars` locally with OWNER_PASSWORD and APP_SECRET set to unique test-only values, then `npm run dev`. Do not commit secrets. The automated tests use an in-memory SQLite D1 adapter; they do not substitute for checking a real Cloudflare deployment and its CPU quotas.
+
+## API
+
+Generate a key in the logged-in API page. Store it only on your server. POST to `/api/v1/shorten` with header `Authorization: Bearer <your-key>` and JSON `{"url":"https://example.com","mode":"direct"}`. Optional `alias`. The response contains slug, url and destination. Revoking/rotating the key invalidates the old key. No query-string API tokens.
+
+## Operating notes
+
+- The direct redirect uses /s/alias. Visits are aggregate counts, not unique humans or verified ad impressions.
+- The owner password lives in Cloudflare secrets. Public owner-name signup is reserved. The owner can suspend accounts or block links (users cannot restore owner-blocked links).
+- Signup, login, link creation and abuse reports are rate limited. All POST browser actions require same origin; logged-in actions require a session CSRF token. Session and API key secrets are hashed at rest.
+- A daily scheduled task cleans expired sessions and rate-limit entries. A production operator should monitor quotas, reports and abuse. Add stronger bot protection, account recovery, email verification and an external security review before broad public promotion.
+- A country aggregate is based on Cloudflare request metadata. We deliberately do not retain raw visitor IPs in the database. No QR generator, password-protected URLs, referral rewards, withdrawal processor or ad payout ledger in this starter release.
+- Do not monetize or send users to unauthorized media or other illegal destinations. Ad monetization needs a suitable provider, policy-compliant landing pages and settlement reconciliation before implementation.

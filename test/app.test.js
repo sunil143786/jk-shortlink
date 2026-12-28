@@ -1,0 +1,67 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import worker,{destination,slugValue,passwordHash,checkPassword} from '../src/index.js';
+
+class D1 {
+ constructor(){this.db=new DatabaseSync(':memory:');this.db.exec('PRAGMA foreign_keys=ON;');}
+ prepare(sql){
+  const db=this.db;
+  function bound(args){
+   return {async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){const r=db.prepare(sql).run(...args);return {meta:{changes:Number(r.changes)}}}};
+  }
+  return {...bound([]),bind(...args){return bound(args);}};
+ }
+ async batch(stmts){this.db.exec('BEGIN');try{const r=[];for(const s of stmts)r.push(await s.run());this.db.exec('COMMIT');return r;}catch(e){this.db.exec('ROLLBACK');throw e;}}
+}
+test('destination validation and password verification',async()=>{
+ assert.equal(destination('https://example.com/a','https://jk.example'),'https://example.com/a');
+ for(const u of ['javascript:alert(1)','http://localhost','http://127.0.0.1','https://user:pass@example.com','https://jk.example/s/a','https://foo.local'])assert.throws(()=>destination(u,'https://jk.example'));
+ assert.equal(slugValue('My-Alias'),'my-alias');
+ assert.throws(()=>slugValue('ab'));assert.throws(()=>slugValue('admin'));
+ const stored=await passwordHash('test-password-long');
+ assert.equal(await checkPassword('test-password-long',stored),true);
+ assert.equal(await checkPassword('wrong',stored),false);
+});
+test('owner login, member signup, link redirect, analytics, API and moderation',async()=>{
+ const env={DB:new D1(),APP_SECRET:'x'.repeat(48),OWNER_PASSWORD:'unique-test-owner-password',OWNER_USERNAME:'mrjk',SIGNUPS_OPEN:'false'};
+ const origin='https://jk.example';
+ const pending=[];
+ const req=(path,opts={})=>worker.fetch(new Request(origin+path,opts),env,{waitUntil(p){pending.push(p)}});
+ const form=(path,fields,cookie='')=>req(path,{method:'POST',headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields)});
+ const get=(path,cookie='')=>req(path,{headers:{cookie}});
+ const csrf=async(cookie)=>{const html=await (await get('/dashboard',cookie)).text();return html.match(/name="csrf" value="([a-f0-9]+)"/)[1]};
+ const session=r=>r.headers.get('set-cookie').split(';')[0];
+ assert.equal((await get('/health')).status,200);
+ assert.equal((await get('/')).status,200);
+ assert.equal((await form('/signup',{username:'member1',password:'member-password-123'})).status,403);
+ let ownerRes=await form('/login',{username:'mrjk',password:env.OWNER_PASSWORD});
+ assert.equal(ownerRes.status,303);
+ const owner=session(ownerRes), ownerCsrf=await csrf(owner);
+ assert.equal((await form('/admin/signup',{csrf:ownerCsrf,open:'1'},owner)).status,303);
+ let memberRes=await form('/signup',{username:'member1',password:'member-password-123'});
+ assert.equal(memberRes.status,303);
+ const member=session(memberRes), memberCsrf=await csrf(member);
+ assert.equal((await get('/admin',member)).status,403);
+ assert.equal((await form('/links',{csrf:'wrong',url:'https://example.com'},member)).status,403);
+ let created=await form('/links',{csrf:memberCsrf,url:'https://example.com/path',alias:'hello'},member);
+ assert.equal(created.status,200);
+ assert.match(await created.text(),/https:\/\/jk.example\/s\/hello/);
+ const redirect=await get('/s/hello');
+ assert.equal(redirect.status,302);assert.equal(redirect.headers.get('location'),'https://example.com/path');
+ await Promise.all(pending);
+ assert.match(await (await get('/analytics?slug=hello',member)).text(),/Total visits/);
+ assert.equal((await form('/admin/link',{csrf:ownerCsrf,slug:'hello'},owner)).status,303);
+ assert.equal((await get('/s/hello')).status,404);
+ await form('/link-toggle',{csrf:memberCsrf,slug:'hello'},member);
+ assert.equal((await get('/s/hello')).status,404);
+ const keyPage=await form('/api-key',{csrf:memberCsrf},member);
+ const key=(await keyPage.text()).match(/jk_[a-f0-9]{64}/)[0];
+ const api=await req('/api/v1/shorten',{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({url:'https://example.net',alias:'api-link'})});
+ assert.equal(api.status,201);
+ assert.equal((await api.json()).slug,'api-link');
+ assert.equal((await form('/report',{slug:'api-link',reason:'Test report'},'')).status,200);
+ assert.match(await (await get('/admin',owner)).text(),/Test report/);
+ assert.equal((await form('/logout',{csrf:memberCsrf},member)).status,303);
+ assert.equal((await get('/dashboard',member)).status,303);
+});

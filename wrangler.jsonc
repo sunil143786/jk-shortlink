@@ -1,0 +1,11 @@
+{
+  "name": "jk-shortlink",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-28",
+  "workers_dev": true,
+  "triggers": {"crons": ["15 2 * * *"]},
+  "d1_databases": [
+    {"binding": "DB", "database_name": "jk-shortlink-db"}
+  ],
+  "vars": {"OWNER_USERNAME":"mrjk", "SIGNUPS_OPEN":"false"}
+}
