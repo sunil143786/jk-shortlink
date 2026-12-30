@@ -36,3 +36,14 @@ Generate a key in the logged-in API page. Store it only on your server. POST to 
 - A daily scheduled task cleans expired sessions and rate-limit entries. A production operator should monitor quotas, reports and abuse. Add stronger bot protection, account recovery, email verification and an external security review before broad public promotion.
 - A country aggregate is based on Cloudflare request metadata. We deliberately do not retain raw visitor IPs in the database. No QR generator, password-protected URLs, referral rewards, withdrawal processor or ad payout ledger in this starter release.
 - Do not monetize or send users to unauthorized media or other illegal destinations. Ad monetization needs a suitable provider, policy-compliant landing pages and settlement reconciliation before implementation.
+
+## Timed verification links
+
+Choose **Verification link** from the dashboard or send `"mode":"verification"` to the existing authenticated shortening API. Direct links are still the default and old links are unchanged. Timed links render a mobile-friendly browser page, wait 10 seconds, then allow the visitor to continue to the original destination. The server enforces the wait using a one-time, short-lived token. The timed wait is not proof of a human visitor or a completed advertising view. Any downstream access grant must be checked by the destination application.
+
+Adsterra scripts are removed and the old ad routes return 410. Google Ad Manager approval and actual permitted ad unit configuration are outstanding. No ad traffic, earnings, rewards, or withdrawals are simulated. Owner statistics show real timed-link counts and completed waits only.
+
+
+## Google Search
+
+The signed-out homepage includes JK Shortlink branding, a canonical URL, metadata and WebSite structured data. Add the actual public HTTPS origin as `PUBLIC_BASE_URL` only if one preferred hostname is chosen and confirmed live; otherwise each hostname uses its own origin. In Google Search Console verify ownership, submit `/sitemap.xml` and inspect the public root. Private links and dashboards are not included. Search indexing is separate from advertising approval and ranking is not guaranteed.
