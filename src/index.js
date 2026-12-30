@@ -37,7 +37,7 @@ function cookie(value,age){return 'jk_session='+value+'; Path=/; HttpOnly; Secur
 function headers(extra={}){
  return {'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','permissions-policy':'camera=(), microphone=(), geolocation=()','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...extra};
 }
-function page(body,title='Home',user=null,status=200,notice='',error=false,extra={}){return new Response(layout(title,body,user,notice,error),{status,headers:headers({'content-type':'text/html; charset=utf-8','referrer-policy':'same-origin',...extra})});}
+function page(body,title='Home',user=null,status=200,notice='',error=false,extra={},seo=null){return new Response(layout(title,body,user,notice,error,seo),{status,headers:headers({'content-type':'text/html; charset=utf-8','referrer-policy':'same-origin',...extra})});}
 function json(value,status=200){return new Response(JSON.stringify(value),{status,headers:headers({'content-type':'application/json; charset=utf-8'})});}
 function go(path,extra={}){return new Response(null,{status:303,headers:headers({location:path,...extra})});}
 let initPromise=null;
@@ -118,12 +118,20 @@ async function admin(env,user){
  const action=(path,name,val,label)=>'<form method="post" action="'+path+'">'+csrf+hidden(name,val)+'<button class="small danger">'+label+'</button></form>';
  return page('<div class="hero"><span class="pill">OWNER CONTROL</span><h1>Admin dashboard</h1><p>Monitor activity and manage reported links. Advertising is disabled pending approved integration. Monitor real link activity here.</p></div><div class="grid">'+card('Members',stats.users)+card('Links',stats.links)+card('Visits',stats.clicks)+card('Open reports',stats.reports)+'</div><section class="panel"><h2>Verification & advertising</h2><div class="grid">'+card('Timed links',fmt(verification.links))+card('Completed waits',fmt(verification.completed))+card('Google Ad Manager','Pending')+card('Revenue','Not connected')+'</div><p>Ad delivery remains off. Counts are link activity, not paid ad impressions. Google approval and approved ad units are required before integration.</p></section><section class="panel"><h2>Registration</h2><p>Public signups are '+(open?'open':'closed')+'. Open only once you have a moderation process.</p>'+action('/admin/signup','open',open?'0':'1',open?'Close signups':'Open signups')+'</section><section class="panel"><h2>Abuse reports</h2>'+(reports.map(r=>'<div class="linkrow"><strong>'+esc(r.slug)+'</strong><p>'+esc(r.destination)+'<br>'+esc(r.reason)+'</p><div class="actions">'+action('/admin/link','slug',r.slug,r.active===-1?'Enable link':'Disable link')+action('/admin/report','id',r.id,'Resolve report')+'</div></div>').join('')||'<p>No open reports.</p>')+'</section><section class="panel"><h2>Recent links</h2>'+links.map(l=>'<div class="linkrow"><div class="row"><strong>'+esc(l.slug)+' · '+esc(l.username)+'</strong>'+action('/admin/link','slug',l.slug,l.active===-1?'Enable':'Disable')+'</div><p>'+esc(l.destination)+' · '+fmt(l.clicks)+' visits</p></div>').join('')+'</section><section class="panel"><h2>Recent members</h2>'+users.map(v=>'<div class="linkrow row"><span>'+esc(v.username)+' · '+esc(v.role)+'</span>'+(v.role==='owner'?'Owner':action('/admin/user','id',v.id,v.active?'Suspend':'Restore'))+'</div>').join('')+'</section>','Owner',user);
 }
+function publicOrigin(env,url){
+ if(env.PUBLIC_BASE_URL){
+  try{const u=new URL(env.PUBLIC_BASE_URL);if(u.protocol==='https:'&&!u.username&&!u.password)return u.origin}catch{}
+ }
+ return url.origin;
+}
 async function route(req,env,ctx){
  const url=new URL(req.url), path=url.pathname, method=req.method, db=env.DB;
  if(path==='/health')return json({service:'jk-shortlink',configured:ready(env),earning_enabled:false,verification_enabled:true});
  if(path.startsWith('/ads/'))return new Response(null,{status:410,headers:headers()});
  if(path==='/app.js')return new Response(js,{headers:headers({'content-type':'application/javascript; charset=utf-8'})});
- if(path==='/robots.txt')return new Response('User-agent: *\nDisallow: /s/\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /api/\n',{headers:headers({'content-type':'text/plain'})});
+ const canonical=publicOrigin(env,url);
+ if(path==='/robots.txt')return new Response('User-agent: *\nDisallow: /s/\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /api/\nDisallow: /api-settings\nDisallow: /login\nDisallow: /signup\nDisallow: /analytics\nDisallow: /qr\nDisallow: /security\nDisallow: /report\nSitemap: '+canonical+'/sitemap.xml\n',{headers:headers({'content-type':'text/plain'})});
+ if(path==='/sitemap.xml')return new Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+esc(canonical)+'/</loc></url></urlset>',{headers:headers({'content-type':'application/xml; charset=utf-8'})});
  if(!ready(env)){
   return page(landing()+'<section class="panel"><h2>Setup required</h2><p>Owner must configure the D1 binding and private Worker secrets before registration or link creation is available.</p></section>','Setup',null,path==='/'?200:503);
  }
@@ -174,7 +182,7 @@ async function route(req,env,ctx){
  }
  const user=await current(req,env);
  if(method==='GET'){
-  if(path==='/')return user?go('/dashboard'):page(landing(),'Home');
+  if(path==='/')return user?go('/dashboard'):page(landing(),'JK URL Shortener',null,200,'',false,{}, {url:canonical+'/',description:'JK Shortlink is a URL shortener with custom aliases, direct and timed browser links, analytics and API access.'});
   if(path==='/login'||path==='/signup'){
    if(user)return go('/dashboard');
    return page(authForm(path==='/signup',path==='/signup'&&!await registrationOpen(env)),path==='/signup'?'Create account':'Login');
