@@ -36,6 +36,11 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  const home=await get('/');
  assert.equal(home.status,200);
  const homeHtml=await home.text();
+ assert.match(homeHtml,/<h1>JK Shortlink<\/h1>/);
+ assert.match(homeHtml,/rel="canonical" href="https:\/\/jk.example\/"/);
+ assert.match(homeHtml,/"@type":"WebSite"/);
+ assert.match(await (await get('/robots.txt')).text(),/Sitemap: https:\/\/jk.example\/sitemap.xml/);
+ assert.match(await (await get('/sitemap.xml')).text(),/<loc>https:\/\/jk.example\/<\/loc>/);
  assert.doesNotMatch(homeHtml,/\/ads\/|bauval\.org/);
  assert.equal((await get('/ads/300x250')).status,410);
  assert.doesNotMatch(await (await get('/login')).text(),/\/ads\/|bauval\.org/);
