@@ -1,5 +1,5 @@
 import {schema} from './schema.js';
-import {esc,hidden,fmt,layout,js,card,authForm,landing} from './ui.js';
+import {esc,hidden,fmt,layout,js,card,authForm,landing,verificationPage} from './ui.js';
 const encoder=new TextEncoder();
 const DAY=86400, SESSION=7*DAY, PASSWORD_ROUNDS=100000;
 const now=()=>Math.floor(Date.now()/1000);
@@ -38,25 +38,11 @@ function headers(extra={}){
  return {'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer','permissions-policy':'camera=(), microphone=(), geolocation=()','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...extra};
 }
 function page(body,title='Home',user=null,status=200,notice='',error=false,extra={}){return new Response(layout(title,body,user,notice,error),{status,headers:headers({'content-type':'text/html; charset=utf-8','referrer-policy':'same-origin',...extra})});}
-// Untrusted ad scripts run only inside opaque-origin, sandboxed banner frames.
-const bannerUnits={
- '300x250':{key:'f50e9af8bc7c727f7e6fafd4580cea94',width:300,height:250},
- '320x50':{key:'60a9e7b521fdf8baa542dfb9ef11505a',width:320,height:50}
-};
-function publicAds(){
- return Object.entries(bannerUnits).map(([size,unit])=>'<aside aria-label="Advertisement" style="margin:24px 0;text-align:center;position:relative;left:50%;transform:translateX(-50%);width:'+unit.width+'px;max-width:100vw"><div class="muted" style="font-size:11px;margin-bottom:6px">Advertisement</div><iframe title="Advertisement '+size+'" src="/ads/'+size+'" width="'+unit.width+'" height="'+unit.height+'" style="display:block;border:0;max-width:100%;margin:auto" sandbox="allow-scripts allow-popups" referrerpolicy="origin" loading="lazy"></iframe></aside>').join('');
-}
-function bannerPage(unit){
- const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Advertisement</title><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body><script>atOptions = {\n  'key' : '{KEY}',\n  'format' : 'iframe',\n  'height' : {HEIGHT},\n  'width' : {WIDTH},\n  'params' : {}\n};</script><script data-cfasync="false" src="https://bauval.org/22/{KEY}"></script></body></html>`.replaceAll('{KEY}',unit.key).replace('{HEIGHT}',unit.height).replace('{WIDTH}',unit.width);
- const h=headers({'content-type':'text/html; charset=utf-8','referrer-policy':'origin','content-security-policy':"default-src 'none'; script-src 'unsafe-inline' https://bauval.org; style-src 'unsafe-inline'; img-src https: data:; frame-src https:; connect-src https://bauval.org; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups"});
- delete h['x-frame-options'];
- return new Response(html,{headers:h});
-}
 function json(value,status=200){return new Response(JSON.stringify(value),{status,headers:headers({'content-type':'application/json; charset=utf-8'})});}
 function go(path,extra={}){return new Response(null,{status:303,headers:headers({location:path,...extra})});}
 let initPromise=null;
 async function init(db){
- if(!initPromise)initPromise=(async()=>{try{await one(db,'SELECT id FROM schema_version WHERE id=1')}catch{await db.batch(schema.map(s=>db.prepare(s)));} })().catch(e=>{initPromise=null;throw e});
+ if(!initPromise)initPromise=(async()=>{let version=null;try{version=await one(db,'SELECT id FROM schema_version WHERE id=3')}catch{}if(!version)await db.batch(schema.map(s=>db.prepare(s))); })().catch(e=>{initPromise=null;throw e});
  await initPromise;
 }
 async function rate(env,key,max,seconds){
@@ -93,40 +79,49 @@ async function registrationOpen(env){
  const row=await one(env.DB,"SELECT value FROM settings WHERE name='signups'");
  return row?.value==='1'||(!row&&env.SIGNUPS_OPEN==='true');
 }
-async function createLink(env,user,raw,alias,origin){
+async function createLink(env,user,raw,alias,origin,mode="direct"){
+ if(!["direct","verification"].includes(mode))throw Error("Unsupported link mode.");
  const target=destination(raw,origin), preferred=slugValue(alias);
  if(!await rate(env,'create:'+user.id,40,3600))throw Error('Link creation limit reached. Try again later.');
  for(let i=0;i<4;i++){
   const slug=preferred||random(5);
-  const r=await run(env.DB,'INSERT OR IGNORE INTO links(slug,user_id,destination,created) VALUES(?,?,?,?)',slug,user.id,target,now());
-  if(r.meta.changes===1)return {slug,url:origin+'/s/'+slug,destination:target};
+  try{
+   if(mode==="verification"){
+    await env.DB.batch([q(env.DB,'INSERT INTO links(slug,user_id,destination,created) VALUES(?,?,?,?)',slug,user.id,target,now()),q(env.DB,'INSERT INTO verification_links(slug) VALUES(?)',slug)]);
+   }else{
+    await run(env.DB,'INSERT INTO links(slug,user_id,destination,created) VALUES(?,?,?,?)',slug,user.id,target,now());
+   }
+   return {slug,url:origin+'/s/'+slug,destination:target,mode};
+  }catch(e){if(!await one(env.DB,'SELECT slug FROM links WHERE slug=?',slug))throw e;}
   if(preferred)throw Error('That alias is already taken.');
  }
  throw Error('Please try another alias.');
 }
 function linkRows(rows,origin,user){
  if(!rows.length)return '<p>No links yet. Create your first short link above.</p>';
- return rows.map(l=>{const short=origin+'/s/'+l.slug;return '<div class="linkrow"><div class="row"><strong>'+esc(short)+'</strong><span class="muted">'+fmt(l.clicks)+' visits · '+(l.active===1?'Active':l.active===-1?'Blocked by owner':'Disabled')+'</span></div><div class="long">'+esc(l.destination)+'</div><div class="actions"><button data-copy="'+esc(short)+'" class="small copy">Copy</button><a class="btn secondary small" href="/analytics?slug='+esc(l.slug)+'">Analytics</a><form method="post" action="/link-toggle" class="inline">'+hidden('csrf',user.csrf)+hidden('slug',l.slug)+ '<button class="small danger"'+(l.active===-1?' disabled':'')+'>'+(l.active===-1?'Blocked':l.active===1?'Disable':'Enable')+'</button></form></div></div>';}).join('');
+ return rows.map(l=>{const short=origin+'/s/'+l.slug;return '<div class="linkrow"><div class="row"><strong>'+esc(short)+'</strong><span class="muted">'+fmt(l.clicks)+' visits · '+(l.timed?'Verification · '+fmt(l.completed)+' completed · ':'Direct · ')+(l.active===1?'Active':l.active===-1?'Blocked by owner':'Disabled')+'</span></div><div class="long">'+esc(l.destination)+'</div><div class="actions"><button data-copy="'+esc(short)+'" class="small copy">Copy</button><a class="btn secondary small" href="/analytics?slug='+esc(l.slug)+'">Analytics</a><form method="post" action="/link-toggle" class="inline">'+hidden('csrf',user.csrf)+hidden('slug',l.slug)+ '<button class="small danger"'+(l.active===-1?' disabled':'')+'>'+(l.active===-1?'Blocked':l.active===1?'Disable':'Enable')+'</button></form></div></div>';}).join('');
 }
 async function dashboard(env,user,origin,notice='',error=false){
  const stats=await one(env.DB,'SELECT COUNT(*) AS links,COALESCE(SUM(clicks),0) AS views FROM links WHERE user_id=?',user.id);
- const rows=await all(env.DB,'SELECT slug,destination,clicks,active FROM links WHERE user_id=? ORDER BY created DESC LIMIT 100',user.id);
- const body='<div class="hero"><span class="pill">PUBLISHER DASHBOARD</span><h1>Welcome, '+esc(user.username)+' 👋</h1><p>Manage your short links and see the actual traffic they receive.</p></div><div class="grid">'+card('Total visits',fmt(stats.views))+card('Total links',fmt(stats.links))+card('Earnings','₹0.00')+card('Available balance','₹0.00')+'</div><section class="panel"><h2>Create a new link</h2><div class="mode"><span>⚡ Direct link</span><span>💰 Earning link · Coming soon</span></div><form method="post" action="/links">'+hidden('csrf',user.csrf)+'<label class="field" for="url">Destination URL</label><input id="url" name="url" type="url" required maxlength="2048" placeholder="https://example.com/your-long-url"><label class="field" for="alias">Custom alias (optional)</label><input id="alias" name="alias" maxlength="40" placeholder="my-link"><button class="wide">Create short link →</button></form></section><section class="panel"><div class="row"><h2>My links</h2><span class="muted">Latest 100</span></div>'+linkRows(rows,origin,user)+'</section><section class="panel"><h2>Earnings & withdrawals</h2><p>Not available yet. No earnings are credited for ordinary redirects. Payouts will be enabled only after verified advertising revenue and a compliant partner.</p></section>';
+ const rows=await all(env.DB,'SELECT l.slug,l.destination,l.clicks,l.active,v.slug AS timed,v.completed FROM links l LEFT JOIN verification_links v ON v.slug=l.slug WHERE l.user_id=? ORDER BY l.created DESC LIMIT 100',user.id);
+ const totals=await one(env.DB,'SELECT COALESCE(SUM(v.completed),0) AS n FROM verification_links v JOIN links l ON l.slug=v.slug WHERE l.user_id=?',user.id);
+ const body='<div class="hero"><span class="pill">PUBLISHER DASHBOARD</span><h1>Welcome, '+esc(user.username)+' 👋</h1><p>Manage your short links and see the actual traffic they receive.</p></div><div class="grid">'+card('Total visits',fmt(stats.views))+card('Total links',fmt(stats.links))+card('Completed waits',fmt(totals.n))+card('Ads','Not active')+'</div><section class="panel"><h2>Create a new link</h2><form method="post" action="/links">'+hidden('csrf',user.csrf)+'<label class="field" for="mode">Link type</label><select id="mode" name="mode"><option value="direct">Direct link — instant redirect</option><option value="verification">Verification link — 10-second countdown</option></select><label class="field" for="url">Destination URL</label><input id="url" name="url" type="url" required maxlength="2048" placeholder="https://example.com/your-long-url"><label class="field" for="alias">Custom alias (optional)</label><input id="alias" name="alias" maxlength="40" placeholder="my-link"><button class="wide">Create short link →</button></form></section><section class="panel"><div class="row"><h2>My links</h2><span class="muted">Latest 100</span></div>'+linkRows(rows,origin,user)+'</section><section class="panel"><h2>Earnings & withdrawals</h2><p>Not available yet. No earnings are credited for ordinary redirects. Payouts will be enabled only after verified advertising revenue and a compliant partner.</p></section>';
  return page(body,'Dashboard',user,error?400:200,notice,error);
 }
 async function admin(env,user){
  const stats=await one(env.DB,'SELECT (SELECT COUNT(*) FROM users) AS users,(SELECT COUNT(*) FROM links) AS links,(SELECT COALESCE(SUM(clicks),0) FROM links) AS clicks,(SELECT COUNT(*) FROM reports WHERE resolved=0) AS reports');
+ const verification=await one(env.DB,'SELECT COUNT(*) AS links,COALESCE(SUM(completed),0) AS completed FROM verification_links');
  const reports=await all(env.DB,'SELECT r.id,r.slug,r.reason,l.destination,l.active FROM reports r JOIN links l ON l.slug=r.slug WHERE r.resolved=0 ORDER BY r.created DESC LIMIT 50');
  const users=await all(env.DB,'SELECT id,username,role,active FROM users ORDER BY created DESC LIMIT 50');
  const links=await all(env.DB,'SELECT l.slug,l.destination,l.active,l.clicks,u.username FROM links l JOIN users u ON u.id=l.user_id ORDER BY l.created DESC LIMIT 50');
  const csrf=hidden('csrf',user.csrf), open=await registrationOpen(env);
  const action=(path,name,val,label)=>'<form method="post" action="'+path+'">'+csrf+hidden(name,val)+'<button class="small danger">'+label+'</button></form>';
- return page('<div class="hero"><span class="pill">OWNER CONTROL</span><h1>Admin dashboard</h1><p>Monitor activity and manage reported links. Public homepage banner ads are configured; member earnings and payouts remain disabled.</p></div><div class="grid">'+card('Members',stats.users)+card('Links',stats.links)+card('Visits',stats.clicks)+card('Open reports',stats.reports)+'</div><section class="panel"><h2>Registration</h2><p>Public signups are '+(open?'open':'closed')+'. Open only once you have a moderation process.</p>'+action('/admin/signup','open',open?'0':'1',open?'Close signups':'Open signups')+'</section><section class="panel"><h2>Abuse reports</h2>'+(reports.map(r=>'<div class="linkrow"><strong>'+esc(r.slug)+'</strong><p>'+esc(r.destination)+'<br>'+esc(r.reason)+'</p><div class="actions">'+action('/admin/link','slug',r.slug,r.active===-1?'Enable link':'Disable link')+action('/admin/report','id',r.id,'Resolve report')+'</div></div>').join('')||'<p>No open reports.</p>')+'</section><section class="panel"><h2>Recent links</h2>'+links.map(l=>'<div class="linkrow"><div class="row"><strong>'+esc(l.slug)+' · '+esc(l.username)+'</strong>'+action('/admin/link','slug',l.slug,l.active===-1?'Enable':'Disable')+'</div><p>'+esc(l.destination)+' · '+fmt(l.clicks)+' visits</p></div>').join('')+'</section><section class="panel"><h2>Recent members</h2>'+users.map(v=>'<div class="linkrow row"><span>'+esc(v.username)+' · '+esc(v.role)+'</span>'+(v.role==='owner'?'Owner':action('/admin/user','id',v.id,v.active?'Suspend':'Restore'))+'</div>').join('')+'</section>','Owner',user);
+ return page('<div class="hero"><span class="pill">OWNER CONTROL</span><h1>Admin dashboard</h1><p>Monitor activity and manage reported links. Advertising is disabled pending approved integration. Monitor real link activity here.</p></div><div class="grid">'+card('Members',stats.users)+card('Links',stats.links)+card('Visits',stats.clicks)+card('Open reports',stats.reports)+'</div><section class="panel"><h2>Verification & advertising</h2><div class="grid">'+card('Timed links',fmt(verification.links))+card('Completed waits',fmt(verification.completed))+card('Google Ad Manager','Pending')+card('Revenue','Not connected')+'</div><p>Ad delivery remains off. Counts are link activity, not paid ad impressions. Google approval and approved ad units are required before integration.</p></section><section class="panel"><h2>Registration</h2><p>Public signups are '+(open?'open':'closed')+'. Open only once you have a moderation process.</p>'+action('/admin/signup','open',open?'0':'1',open?'Close signups':'Open signups')+'</section><section class="panel"><h2>Abuse reports</h2>'+(reports.map(r=>'<div class="linkrow"><strong>'+esc(r.slug)+'</strong><p>'+esc(r.destination)+'<br>'+esc(r.reason)+'</p><div class="actions">'+action('/admin/link','slug',r.slug,r.active===-1?'Enable link':'Disable link')+action('/admin/report','id',r.id,'Resolve report')+'</div></div>').join('')||'<p>No open reports.</p>')+'</section><section class="panel"><h2>Recent links</h2>'+links.map(l=>'<div class="linkrow"><div class="row"><strong>'+esc(l.slug)+' · '+esc(l.username)+'</strong>'+action('/admin/link','slug',l.slug,l.active===-1?'Enable':'Disable')+'</div><p>'+esc(l.destination)+' · '+fmt(l.clicks)+' visits</p></div>').join('')+'</section><section class="panel"><h2>Recent members</h2>'+users.map(v=>'<div class="linkrow row"><span>'+esc(v.username)+' · '+esc(v.role)+'</span>'+(v.role==='owner'?'Owner':action('/admin/user','id',v.id,v.active?'Suspend':'Restore'))+'</div>').join('')+'</section>','Owner',user);
 }
 async function route(req,env,ctx){
  const url=new URL(req.url), path=url.pathname, method=req.method, db=env.DB;
- if(path==='/health')return json({service:'jk-shortlink',configured:ready(env),earning_enabled:false});
- if(method==='GET'&&ready(env)&&Object.hasOwn(bannerUnits,path.slice(5))&&path.startsWith('/ads/'))return bannerPage(bannerUnits[path.slice(5)]);
+ if(path==='/health')return json({service:'jk-shortlink',configured:ready(env),earning_enabled:false,verification_enabled:true});
+ if(path.startsWith('/ads/'))return new Response(null,{status:410,headers:headers()});
  if(path==='/app.js')return new Response(js,{headers:headers({'content-type':'application/javascript; charset=utf-8'})});
  if(path==='/robots.txt')return new Response('User-agent: *\nDisallow: /s/\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /api/\n',{headers:headers({'content-type':'text/plain'})});
  if(!ready(env)){
@@ -135,14 +130,35 @@ async function route(req,env,ctx){
  await init(db);
  // Public redirects do not require authentication or create a session.
  const match=path.match(/^\/s\/([a-z0-9][a-z0-9_-]{2,39})$/);
- if(match&&(method==='GET'||method==='HEAD')){
-  const link=await one(db,'SELECT l.destination,l.active,l.slug,u.active AS owner_active FROM links l JOIN users u ON u.id=l.user_id WHERE l.slug=?',match[1]);
+ if(match&&['GET','HEAD','POST'].includes(method)){
+  const link=await one(db,'SELECT l.destination,l.active,l.slug,u.active AS owner_active,v.slug AS timed FROM links l JOIN users u ON u.id=l.user_id LEFT JOIN verification_links v ON v.slug=l.slug WHERE l.slug=?',match[1]);
   if(!link||link.active!==1||link.owner_active!==1)return page('<section class="panel"><h2>Link unavailable</h2><p>This link does not exist or has been disabled.</p><a href="/report?slug='+esc(match[1])+'">Report link</a></section>','Link unavailable',null,404);
+  if(method==='POST'){
+   if(!link.timed||!sameOrigin(req,url))return page('<h2>Invalid continuation</h2>','Forbidden',null,403);
+   let f;try{f=await readForm(req)}catch{return page('<h2>Invalid continuation</h2>','Error',null,400);}
+   if(!/^[a-f0-9]{64}$/.test(f.token||''))return page('<h2>Invalid continuation</h2>','Error',null,400);
+   const key=await hash(f.token), t=now();
+   const attempt=await one(db,'SELECT ready_at,expires FROM verification_attempts WHERE token_hash=? AND slug=?',key,link.slug);
+   if(!attempt||attempt.expires<=t)return page('<section class="panel"><h2>Link session expired</h2><a class="btn" href="/s/'+esc(link.slug)+'">Start again</a></section>','Expired',null,410);
+   if(attempt.ready_at>t)return page(verificationPage(link,f.token,attempt.ready_at-t),'Continue',null,425,'Please wait for the countdown.',true);
+   const accepted=await one(db,'DELETE FROM verification_attempts WHERE token_hash=? AND slug=? AND ready_at<=? AND expires>? RETURNING slug',key,link.slug,t,t);
+   if(!accepted)return page('<h2>Link session already used</h2><a href="/s/'+esc(link.slug)+'">Start again</a>','Expired',null,410);
+   await run(db,'UPDATE verification_links SET completed=completed+1 WHERE slug=?',link.slug);
+   return go(link.destination);
+  }
+  if(link.timed&&method==='HEAD')return new Response(null,{status:200,headers:headers({'content-type':'text/html; charset=utf-8'})});
+  let token=null;
+  if(link.timed){
+   if(!await rate(env,'verify:'+ip(req),60,60))return page('<h2>Too many requests</h2><p>Try again in one minute.</p>','Wait',null,429);
+   token=random();const t=now();
+   await run(db,'INSERT INTO verification_attempts(token_hash,slug,ready_at,expires) VALUES(?,?,?,?)',await hash(token),link.slug,t+10,t+900);
+  }
   if(method==='GET'){
    const country=/^[A-Z]{2}$/.test(req.cf?.country||'')?req.cf.country:'XX';
    const update=db.batch([q(db,'UPDATE links SET clicks=clicks+1 WHERE slug=?',link.slug),q(db,'INSERT INTO countries(slug,country,clicks) VALUES(?,?,1) ON CONFLICT(slug,country) DO UPDATE SET clicks=clicks+1',link.slug,country)]).catch(()=>{});
    if(ctx?.waitUntil)ctx.waitUntil(update);else await update;
   }
+  if(token)return page(verificationPage(link,token,10),'Continue',null);
   return new Response(null,{status:302,headers:headers({location:link.destination})});
  }
  // API keys are only accepted in the Authorization header, never a URL.
@@ -153,22 +169,22 @@ async function route(req,env,ctx){
   if(!user)return json({error:'Invalid API key'},401);
   if(Number(req.headers.get('content-length')||0)>10000)return json({error:'Request too large'},413);
   let data;try{const raw=await req.text();if(raw.length>10000)throw Error();data=JSON.parse(raw);if(!data||typeof data!=='object')throw Error();}catch{return json({error:'Invalid JSON'},400);}
-  if(data.mode&&data.mode!=='direct')return json({error:'Earning mode is not enabled'},400);
-  try{return json(await createLink(env,user,data.url,data.alias,url.origin),201)}catch(e){return json({error:e.message},400);}
+  if(data.mode!==undefined&&!['direct','verification'].includes(data.mode))return json({error:'Unsupported link mode; earning is not enabled'},400);
+  try{return json(await createLink(env,user,data.url,data.alias,url.origin,data.mode||'direct'),201)}catch(e){return json({error:e.message},400);}
  }
  const user=await current(req,env);
  if(method==='GET'){
-  if(path==='/')return user?go('/dashboard'):page(landing()+publicAds(),'Home',null,200,'',false,{'content-security-policy':headers()['content-security-policy']+"; frame-src 'self'"});
+  if(path==='/')return user?go('/dashboard'):page(landing(),'Home');
   if(path==='/login'||path==='/signup'){
    if(user)return go('/dashboard');
    return page(authForm(path==='/signup',path==='/signup'&&!await registrationOpen(env)),path==='/signup'?'Create account':'Login');
   }
-  if(path==='/terms')return page('<section class="panel"><h1>Terms & privacy</h1><p>Only shorten lawful URLs you are permitted to share. No phishing, malware, scams, harassment, infringing content, spam or deceptive redirects. Abuse may lead to link or account suspension. Ordinary clicks are counted, not verified ad impressions; no earning program is currently active.</p><p>We keep account usernames, password hashes, session tokens in hashed form, URL destinations, aggregate country visit counts, abuse reports and short-lived hashed rate-limit keys. We do not store raw visitor IP addresses in the app. Do not put personal data in aliases. Report issues using the public report form.</p><p>Public homepage advertisements are supplied by Adsterra. The advertising provider may process browser, device or network data as described in its <a href="https://adsterra.com/privacy-policy/">privacy policy</a>. Hosting logs may be processed by Cloudflare. Contact the operator via the report form for account or data requests.</p></section>','Terms & privacy',user);
+  if(path==='/terms')return page('<section class="panel"><h1>Terms & privacy</h1><p>Only shorten lawful URLs you are permitted to share. No phishing, malware, scams, harassment, infringing content, spam or deceptive redirects. Abuse may lead to link or account suspension. Ordinary clicks are counted, not verified ad impressions; no earning program is currently active.</p><p>We keep account usernames, password hashes, session tokens in hashed form, URL destinations, aggregate country visit counts, abuse reports and short-lived hashed rate-limit keys. We do not store raw visitor IP addresses in the app. Do not put personal data in aliases. Report issues using the public report form.</p><p>Timed links store a short-lived random token hash and countdown expiry. Advertising is currently disabled. Hosting logs may be processed by Cloudflare. Contact the operator via the report form for account or data requests.</p></section>','Terms & privacy',user);
   if(path==='/report')return page('<section class="panel auth"><h1>Report a link</h1><p>Report unsafe, illegal or misleading destinations.</p><form method="post" action="/report"><label class="field" for="slug">Short link alias (after /s/)</label><input name="slug" id="slug" required maxlength="40" value="'+esc(url.searchParams.get('slug')||'')+'"><label class="field" for="reason">Reason</label><textarea name="reason" id="reason" required maxlength="500" rows="4"></textarea><button class="wide">Submit report</button></form></section>','Report',user);
   if(!user)return go('/login');
   if(path==='/dashboard')return dashboard(env,user,url.origin);
   if(path==='/admin')return user.role==='owner'?admin(env,user):page('<h2>Access denied</h2>','Access denied',user,403);
-  if(path==='/api-settings')return page('<section class="panel"><h2>ShortLink API</h2><p>Use your API key only from trusted server-side applications. Never put it in public code. Generate a new key to revoke the previous one.</p><form method="post" action="/api-key">'+hidden('csrf',user.csrf)+'<button>Generate / rotate key</button></form><h2 style="margin-top:24px">API endpoint</h2><p><code>POST '+esc(url.origin)+'/api/v1/shorten</code></p><p><code>Authorization: Bearer YOUR_KEY</code></p><p><code>{"url":"https://example.com","mode":"direct"}</code></p></section>','API',user);
+  if(path==='/api-settings')return page('<section class="panel"><h2>ShortLink API</h2><p>Use your API key only from trusted server-side applications. Never put it in public code. Generate a new key to revoke the previous one.</p><form method="post" action="/api-key">'+hidden('csrf',user.csrf)+'<button>Generate / rotate key</button></form><h2 style="margin-top:24px">API endpoint</h2><p><code>POST '+esc(url.origin)+'/api/v1/shorten</code></p><p><code>Authorization: Bearer YOUR_KEY</code></p><p><code>{"url":"https://example.com","mode":"direct"}</code></p><p>Use <code>mode: verification</code> for a timed browser link. No ad earnings are currently enabled.</p></section>','API',user);
   if(path==='/analytics'){
    const slug=url.searchParams.get('slug')||'';
    const l=await one(db,'SELECT slug,clicks,destination FROM links WHERE slug=? AND user_id=?',slug,user.id);
@@ -217,7 +233,7 @@ async function route(req,env,ctx){
  if(!f.csrf||!timingEqual(f.csrf,user.csrf))return page('<h2>Invalid request token</h2>','Forbidden',user,403);
  if(path==='/logout'){await run(db,'DELETE FROM sessions WHERE hash=?',user.session_hash);return go('/',{'set-cookie':cookie('',0)});}
  if(path==='/links'){
-  try{const link=await createLink(env,user,f.url,f.alias,url.origin);return dashboard(env,user,url.origin,'Created: '+link.url);}catch(e){return dashboard(env,user,url.origin,e.message,true);}
+  try{const link=await createLink(env,user,f.url,f.alias,url.origin,f.mode||'direct');return dashboard(env,user,url.origin,'Created: '+link.url);}catch(e){return dashboard(env,user,url.origin,e.message,true);}
  }
  if(path==='/link-toggle'){
   await run(db,'UPDATE links SET active=1-active WHERE slug=? AND user_id=? AND active IN (0,1)',f.slug,user.id);return go('/dashboard');
@@ -242,5 +258,5 @@ async function route(req,env,ctx){
 }
 export default {
  async fetch(req,env,ctx){try{return await route(req,env,ctx)}catch(e){console.error('Request failed',e?.name||'Error');return page('<section class="panel"><h2>Temporarily unavailable</h2><p>Please try again later. If this is a new deployment, check the D1 binding and Worker secrets.</p></section>','Unavailable',null,503);}},
- async scheduled(event,env,ctx){if(!ready(env))return;await init(env.DB);await env.DB.batch([q(env.DB,'DELETE FROM sessions WHERE expires<?',now()),q(env.DB,'DELETE FROM rate_limits WHERE expires<?',now())]);}
+ async scheduled(event,env,ctx){if(!ready(env))return;await init(env.DB);await env.DB.batch([q(env.DB,'DELETE FROM sessions WHERE expires<?',now()),q(env.DB,'DELETE FROM rate_limits WHERE expires<?',now()),q(env.DB,'DELETE FROM verification_attempts WHERE expires<?',now())]);}
 };
