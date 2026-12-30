@@ -36,18 +36,8 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  const home=await get('/');
  assert.equal(home.status,200);
  const homeHtml=await home.text();
- assert.match(homeHtml,/src="\/ads\/300x250"/);
- assert.match(homeHtml,/src="\/ads\/320x50"/);
- assert.doesNotMatch(homeHtml,/bauval\.org/);
- assert.match(home.headers.get('content-security-policy'),/frame-src 'self'/);
- for(const [size,key] of [['300x250','f50e9af8bc7c727f7e6fafd4580cea94'],['320x50','60a9e7b521fdf8baa542dfb9ef11505a']]){
-  const ad=await get('/ads/'+size);
-  assert.equal(ad.status,200);
-  assert.ok((await ad.text()).includes('https://bauval.org/22/'+key));
-  assert.match(ad.headers.get('content-security-policy'),/sandbox allow-scripts allow-popups/);
-  assert.doesNotMatch(ad.headers.get('content-security-policy'),/allow-same-origin|allow-top-navigation/);
-  assert.equal(ad.headers.get('x-frame-options'),null);
- }
+ assert.doesNotMatch(homeHtml,/\/ads\/|bauval\.org/);
+ assert.equal((await get('/ads/300x250')).status,410);
  assert.doesNotMatch(await (await get('/login')).text(),/\/ads\/|bauval\.org/);
  assert.equal((await get('/login')).headers.get('referrer-policy'),'same-origin');
  assert.equal((await form('/signup',{username:'member1',password:'member-password-123'})).status,403);
@@ -77,6 +67,24 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal((await get('/s/hello')).status,404);
  await form('/link-toggle',{csrf:memberCsrf,slug:'hello'},member);
  assert.equal((await get('/s/hello')).status,404);
+ const timed=await form('/links',{csrf:memberCsrf,url:'https://example.com/verify',alias:'timed-link',mode:'verification'},member);
+ assert.equal(timed.status,200);
+ assert.match(await timed.text(),/timed-link/);
+ const timedPage=await get('/s/timed-link');
+ assert.equal(timedPage.status,200);
+ const timedHtml=await timedPage.text();
+ assert.match(timedHtml,/data-timer="10"/);
+ assert.doesNotMatch(timedHtml,/bauval\.org|\/ads\//);
+ const token=timedHtml.match(/name="token" value="([a-f0-9]{64})"/)[1];
+ assert.equal((await form('/s/timed-link',{token})).status,425);
+ assert.equal((await form('/s/timed-link',{token},'',{origin:'https://evil.example'})).status,403);
+ env.DB.db.exec('UPDATE verification_attempts SET ready_at=0');
+ const completed=await form('/s/timed-link',{token});
+ assert.equal(completed.status,303);
+ assert.equal(completed.headers.get('location'),'https://example.com/verify');
+ assert.equal((await form('/s/timed-link',{token})).status,410);
+ assert.equal(env.DB.db.prepare("SELECT completed FROM verification_links WHERE slug='timed-link'").get().completed,1);
+ assert.match(await (await get('/admin',owner)).text(),/Completed waits/);
  const keyPage=await form('/api-key',{csrf:memberCsrf},member);
  const key=(await keyPage.text()).match(/jk_[a-f0-9]{64}/)[0];
  const api=await req('/api/v1/shorten',{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({url:'https://example.net',alias:'api-link'})});
