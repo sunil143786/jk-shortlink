@@ -11,5 +11,9 @@ export const schema = [
   "CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL REFERENCES links(slug), reason TEXT NOT NULL, created INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS schema_version (id INTEGER PRIMARY KEY)",
-  "INSERT OR IGNORE INTO schema_version(id) VALUES(1)"
+  "CREATE TABLE IF NOT EXISTS verification_links (slug TEXT PRIMARY KEY REFERENCES links(slug), completed INTEGER NOT NULL DEFAULT 0)",
+  "CREATE TABLE IF NOT EXISTS verification_attempts (token_hash TEXT PRIMARY KEY, slug TEXT NOT NULL REFERENCES verification_links(slug), ready_at INTEGER NOT NULL, expires INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS verification_attempts_expiry ON verification_attempts(expires)",
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(1)",
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(3)"
 ];
