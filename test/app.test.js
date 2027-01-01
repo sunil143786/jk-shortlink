@@ -60,6 +60,8 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal(memberRes.status,303);
  const member=session(memberRes), memberCsrf=await csrf(member);
  assert.equal((await get('/admin',member)).status,403);
+ assert.equal((await get('/earnings')).status,303);
+ assert.match(await (await get('/earnings',member)).text(),/Withdraw unavailable/);
  assert.equal((await form('/links',{csrf:'wrong',url:'https://example.com'},member)).status,403);
  let created=await form('/links',{csrf:memberCsrf,url:'https://example.com/path',alias:'hello'},member);
  assert.equal(created.status,200);
@@ -75,6 +77,16 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  const timed=await form('/links',{csrf:memberCsrf,url:'https://example.com/verify',alias:'timed-link',mode:'verification'},member);
  assert.equal(timed.status,200);
  assert.match(await timed.text(),/timed-link/);
+ const filtered=await (await get('/dashboard?mode=verification&q=timed',member)).text();
+ assert.match(filtered,/timed-link/);
+ assert.doesNotMatch(filtered,/https:\/\/jk\.example\/s\/hello/);
+ assert.match(await (await get('/dashboard?q=nonexistent',member)).text(),/No matching links/);
+ assert.match(await (await get('/dashboard?q=%3Cscript%3E',member)).text(),/value="&lt;script&gt;"/);
+ for(let i=0;i<26;i++)env.DB.db.prepare('INSERT INTO links(slug,user_id,destination,created) SELECT ?,id,?,? FROM users WHERE username=?').run('page-'+String(i).padStart(2,'0'),'https://example.com/page',100+i,'member1');
+ const pageTwo=await (await get('/dashboard?q=page-&page=2',member)).text();
+ assert.match(pageTwo,/Page 2 of 2/);
+ assert.match(pageTwo,/page-00/);
+ assert.doesNotMatch(pageTwo,/\/s\/page-25/);
  const timedPage=await get('/s/timed-link');
  assert.equal(timedPage.status,200);
  const timedHtml=await timedPage.text();
