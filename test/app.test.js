@@ -66,7 +66,7 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
   assert.equal(opts.redirect,'error');
   assert.equal(JSON.parse(opts.body).url,'https://example.com/authorized');
   if(failure)return Response.json({type:'error',message:'Invalid API key; private response value'},{status:401});
-  return calls===2?Response.json({status:'success',data:{shortUrl:'https://speedy-links.com/s?test'}}):Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
+  return calls===2?Response.json({type:'created',message:[{desturl:'https://speedy-links.com/s?test'}]}):Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
  };
  try{
   assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-test',mode:'monetized'},owner)).status,400);
