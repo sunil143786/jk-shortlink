@@ -95,7 +95,19 @@ async function createLocker(env,target,slug,origin){
   });
   data=await response.json();
  }catch{throw Error('AdMaven connection failed. Please try again later.');}
- if(!response.ok||data?.type!=='created'||typeof data.message?.desturl!=='string')throw Error('AdMaven rejected the link. Check your API key and publisher account requirements.');
+ if(!response.ok||data?.type!=='created'||typeof data.message?.desturl!=='string'){
+  // Never expose provider response text, which may include sensitive values.
+  const message=typeof data?.message==='string'?data.message.toLowerCase():'';
+  const status=response.status;
+  let reason='Provider response did not confirm link creation.';
+  if(status===401||/invalid.{0,20}(token|api.?key)|unauthori[sz]ed|authentication|invalid credentials|token.{0,16}(invalid|expired)|api.?key.{0,16}(invalid|expired)/.test(message))reason='API credentials were rejected. Check the AdMaven API key.';
+  else if(/mandatory|publisher|profile|payment|account details|verify|verification|suspend|approv/.test(message))reason='Check required publisher account details, verification and eligibility.';
+  else if(status===403)reason='AdMaven denied account or API access.';
+  else if(status===429||/rate limit|too many requests/.test(message))reason='Provider rate limit reached. Try later.';
+  else if(/url|destination|domain|link|title/.test(message))reason='Provider rejected the link details or destination.';
+  else if(status>=500)reason='AdMaven service error. Try later.';
+  throw Error('AdMaven API (HTTP '+status+'): '+reason);
+ }
  try{
   const locker=new URL(destination(data.message.desturl,origin));
   if(locker.protocol!=='https:'||locker.pathname!=='/s'||!locker.search||locker.hash)throw Error();
