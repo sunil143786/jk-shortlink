@@ -1,6 +1,6 @@
 # JK ShortLink
 
-A standalone Cloudflare Workers + D1 project. Direct short links, account login, custom aliases, country analytics, API keys, owner moderation, and abuse reporting. Earning mode is intentionally disabled: no ad network approval, no real revenue, no payouts or fake balances.
+A standalone Cloudflare Workers + D1 project. Direct short links, account login, custom aliases, country analytics, API keys, owner moderation, and abuse reporting. Owner-only AdMaven sponsored links are available when configured. No JK payout ledger or simulated earnings.
 
 ## Free deployment from your phone
 
@@ -47,3 +47,7 @@ Adsterra scripts are removed and the old ad routes return 410. Google Ad Manager
 ## Google Search
 
 The signed-out homepage includes JK Shortlink branding, a canonical URL, metadata and WebSite structured data. Add the actual public HTTPS origin as `PUBLIC_BASE_URL` only if one preferred hostname is chosen and confirmed live; otherwise each hostname uses its own origin. In Google Search Console verify ownership, submit `/sitemap.xml` and inspect the public root. Private links and dashboards are not included. Search indexing is separate from advertising approval and ranking is not guaranteed.
+
+## AdMaven sponsored links
+
+Set the runtime Worker secret `ADMAVEN_API_KEY` in Cloudflare. Never commit the key or paste it into client-side code. Owners can select AdMaven and confirm rights to monetize the destination. The API supports `mode: monetized` and `rights_confirmed: true` for owner API keys only. The server calls the official content locker endpoint, stores the returned HTTPS locker URL in an additive D1 table, and displays a clearly labeled external sponsored-link page. Existing direct and timed links are unchanged. No public member monetization is enabled; avoid artificial traffic, prohibited destinations and unapproved incentives. Actual revenue and payment eligibility must be checked in AdMaven; no JK payouts are credited. Disabling a JK link blocks access through JK, but any separately shared provider link must be managed in AdMaven. Live API behavior and account approval require a real owner-created test link.

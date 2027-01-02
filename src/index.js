@@ -42,7 +42,7 @@ function json(value,status=200){return new Response(JSON.stringify(value),{statu
 function go(path,extra={}){return new Response(null,{status:303,headers:headers({location:path,...extra})});}
 let initPromise=null;
 async function init(db){
- if(!initPromise)initPromise=(async()=>{let version=null;try{version=await one(db,'SELECT id FROM schema_version WHERE id=3')}catch{}if(!version)await db.batch(schema.map(s=>db.prepare(s))); })().catch(e=>{initPromise=null;throw e});
+ if(!initPromise)initPromise=(async()=>{let version=null;try{version=await one(db,'SELECT id FROM schema_version WHERE id=4')}catch{}if(!version)await db.batch(schema.map(s=>db.prepare(s))); })().catch(e=>{initPromise=null;throw e});
  await initPromise;
 }
 async function rate(env,key,max,seconds){
@@ -79,12 +79,38 @@ async function registrationOpen(env){
  const row=await one(env.DB,"SELECT value FROM settings WHERE name='signups'");
  return row?.value==='1'||(!row&&env.SIGNUPS_OPEN==='true');
 }
-async function createLink(env,user,raw,alias,origin,mode="direct"){
- if(!["direct","verification"].includes(mode))throw Error("Unsupported link mode.");
+const adConfigured=env=>typeof env.ADMAVEN_API_KEY==='string'&&env.ADMAVEN_API_KEY.trim().length>0;
+async function createLocker(env,target,slug,origin){
+ let response,data;
+ try{
+  response=await fetch('https://publishers.ad-maven.com/api/public/content_locker',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+   headers:{'Authorization':'Bearer '+env.ADMAVEN_API_KEY.trim(),'Content-Type':'application/json'},
+   body:JSON.stringify({title:('JK '+slug).slice(0,30),url:encodeURIComponent(target)})
+  });
+  data=await response.json();
+ }catch{throw Error('AdMaven connection failed. Please try again later.');}
+ if(!response.ok||data?.type!=='created'||typeof data.message?.desturl!=='string')throw Error('AdMaven rejected the link. Check your API key and publisher account requirements.');
+ try{
+  const locker=new URL(destination(data.message.desturl,origin));
+  if(locker.protocol!=='https:'||locker.pathname!=='/s'||!locker.search||locker.hash)throw Error();
+  return locker.href;
+ }catch{throw Error('AdMaven returned an unexpected link. Contact support.');}
+}
+async function createLink(env,user,raw,alias,origin,mode="direct",confirmed=false){
+ if(!["direct","verification","monetized"].includes(mode))throw Error("Unsupported link mode.");
+ if(mode==='monetized'&&(user.role!=='owner'||!adConfigured(env)))throw Error('AdMaven link creation is available only to the configured owner.');
+ if(mode==='monetized'&&!confirmed)throw Error('Confirm that you have the rights to monetize this destination.');
  const target=destination(raw,origin), preferred=slugValue(alias);
  if(!await rate(env,'create:'+user.id,40,3600))throw Error('Link creation limit reached. Try again later.');
  for(let i=0;i<4;i++){
   const slug=preferred||random(5);
+  if(mode==='monetized'){
+   if(await one(env.DB,'SELECT slug FROM links WHERE slug=?',slug)){if(preferred)throw Error('That alias is already taken.');continue;}
+   const locker=await createLocker(env,target,slug,origin);
+   await env.DB.batch([q(env.DB,'INSERT INTO links(slug,user_id,destination,created) VALUES(?,?,?,?)',slug,user.id,target,now()),q(env.DB,'INSERT INTO monetized_links(slug,locker_url) VALUES(?,?)',slug,locker)]);
+   return {slug,url:origin+'/s/'+slug,destination:target,mode};
+  }
   try{
    if(mode==="verification"){
     await env.DB.batch([q(env.DB,'INSERT INTO links(slug,user_id,destination,created) VALUES(?,?,?,?)',slug,user.id,target,now()),q(env.DB,'INSERT INTO verification_links(slug) VALUES(?)',slug)]);
@@ -99,22 +125,22 @@ async function createLink(env,user,raw,alias,origin,mode="direct"){
 }
 function linkRows(rows,origin,user){
  if(!rows.length)return '<p>No links yet. Create your first short link above.</p>';
- return rows.map(l=>{const short=origin+'/s/'+l.slug;return '<div class="linkrow"><div class="row"><strong>'+esc(short)+'</strong><span class="muted">'+fmt(l.clicks)+' visits · '+(l.timed?'Verification · '+fmt(l.completed)+' completed · ':'Direct · ')+(l.active===1?'Active':l.active===-1?'Blocked by owner':'Disabled')+'</span></div><div class="long">'+esc(l.destination)+'</div><div class="actions"><button data-copy="'+esc(short)+'" class="small copy">Copy</button><a class="btn secondary small" href="/analytics?slug='+esc(l.slug)+'">Analytics</a><form method="post" action="/link-toggle" class="inline">'+hidden('csrf',user.csrf)+hidden('slug',l.slug)+ '<button class="small danger"'+(l.active===-1?' disabled':'')+'>'+(l.active===-1?'Blocked':l.active===1?'Disable':'Enable')+'</button></form></div></div>';}).join('');
+ return rows.map(l=>{const short=origin+'/s/'+l.slug;return '<div class="linkrow"><div class="row"><strong>'+esc(short)+'</strong><span class="muted">'+fmt(l.clicks)+' visits · '+(l.monetized?'AdMaven · ':l.timed?'Verification · '+fmt(l.completed)+' completed · ':'Direct · ')+(l.active===1?'Active':l.active===-1?'Blocked by owner':'Disabled')+'</span></div><div class="long">'+esc(l.destination)+'</div><div class="actions"><button data-copy="'+esc(short)+'" class="small copy">Copy</button><a class="btn secondary small" href="/analytics?slug='+esc(l.slug)+'">Analytics</a><form method="post" action="/link-toggle" class="inline">'+hidden('csrf',user.csrf)+hidden('slug',l.slug)+ '<button class="small danger"'+(l.active===-1?' disabled':'')+'>'+(l.active===-1?'Blocked':l.active===1?'Disable':'Enable')+'</button></form></div></div>';}).join('');
 }
 async function dashboard(env,user,origin,notice='',error=false,params=new URLSearchParams()){
  const stats=await one(env.DB,'SELECT COUNT(*) AS links,COALESCE(SUM(clicks),0) AS views FROM links WHERE user_id=?',user.id);
- const query=String(params.get('q')||'').trim().slice(0,120), mode=['direct','verification'].includes(params.get('mode'))?params.get('mode'):'all';
- const where="l.user_id=? AND (instr(lower(l.slug),lower(?))>0 OR instr(lower(l.destination),lower(?))>0 OR ?='') AND (?='all' OR (?='direct' AND v.slug IS NULL) OR (?='verification' AND v.slug IS NOT NULL))";
- const args=[user.id,query,query,query,mode,mode,mode];
- const filtered=await one(env.DB,'SELECT COUNT(*) AS n FROM links l LEFT JOIN verification_links v ON v.slug=l.slug WHERE '+where,...args);
+ const query=String(params.get('q')||'').trim().slice(0,120), mode=['direct','verification','monetized'].includes(params.get('mode'))?params.get('mode'):'all';
+ const where="l.user_id=? AND (instr(lower(l.slug),lower(?))>0 OR instr(lower(l.destination),lower(?))>0 OR ?='') AND (?='all' OR (?='direct' AND v.slug IS NULL AND m.slug IS NULL) OR (?='verification' AND v.slug IS NOT NULL) OR (?='monetized' AND m.slug IS NOT NULL))";
+ const args=[user.id,query,query,query,mode,mode,mode,mode];
+ const filtered=await one(env.DB,'SELECT COUNT(*) AS n FROM links l LEFT JOIN verification_links v ON v.slug=l.slug LEFT JOIN monetized_links m ON m.slug=l.slug WHERE '+where,...args);
  const limit=25,last=Math.max(1,Math.ceil(Number(filtered.n)/limit)),requested=Number(params.get('page')||1);
  const currentPage=Math.min(last,Math.max(1,Number.isSafeInteger(requested)?requested:1));
- const rows=await all(env.DB,'SELECT l.slug,l.destination,l.clicks,l.active,v.slug AS timed,v.completed FROM links l LEFT JOIN verification_links v ON v.slug=l.slug WHERE '+where+' ORDER BY l.created DESC,l.slug DESC LIMIT ? OFFSET ?',...args,limit,(currentPage-1)*limit);
+ const rows=await all(env.DB,'SELECT l.slug,l.destination,l.clicks,l.active,v.slug AS timed,v.completed,m.slug AS monetized FROM links l LEFT JOIN verification_links v ON v.slug=l.slug LEFT JOIN monetized_links m ON m.slug=l.slug WHERE '+where+' ORDER BY l.created DESC,l.slug DESC LIMIT ? OFFSET ?',...args,limit,(currentPage-1)*limit);
  const pageLink=n=>'/dashboard?'+new URLSearchParams({q:query,mode,page:String(n)}).toString()+'#my-links';
- const filter='<form class="search-tools" method="get" action="/dashboard#my-links"><input name="q" aria-label="Search your links" placeholder="Search alias or destination" maxlength="120" value="'+esc(query)+'"><select name="mode" aria-label="Filter link type">'+[['all','All links'],['direct','Direct'],['verification','Verification']].map(([value,label])=>'<option value="'+value+'"'+(mode===value?' selected':'')+'>'+label+'</option>').join('')+'</select><button>Search</button></form>';
+ const filter='<form class="search-tools" method="get" action="/dashboard#my-links"><input name="q" aria-label="Search your links" placeholder="Search alias or destination" maxlength="120" value="'+esc(query)+'"><select name="mode" aria-label="Filter link type">'+[['all','All links'],['direct','Direct'],['verification','Verification'],['monetized','AdMaven']].map(([value,label])=>'<option value="'+value+'"'+(mode===value?' selected':'')+'>'+label+'</option>').join('')+'</select><button>Search</button></form>';
  const pagination='<div class="pagination">'+(currentPage>1?'<a class="btn secondary small" href="'+esc(pageLink(currentPage-1))+'">Previous</a>':'<span></span>')+'<span class="muted">Page '+currentPage+' of '+last+'</span>'+(currentPage<last?'<a class="btn secondary small" href="'+esc(pageLink(currentPage+1))+'">Next</a>':'<span></span>')+'</div>';
  const totals=await one(env.DB,'SELECT COALESCE(SUM(v.completed),0) AS n FROM verification_links v JOIN links l ON l.slug=v.slug WHERE l.user_id=?',user.id);
- const body='<div class="hero"><h1>Welcome, '+esc(user.username)+' 👋</h1><p>Manage your short links and see the actual traffic they receive.</p></div><div class="grid">'+card('Total visits',fmt(stats.views))+card('Total links',fmt(stats.links))+card('Completed waits',fmt(totals.n))+card('Ads','Not active')+'</div><nav class="portal-nav" aria-label="Publisher tools"><a href="#create-link">New link</a><a href="#my-links">My links</a><a href="/earnings">Earnings &amp; withdrawals</a><a href="/api-settings">API tools</a></nav><section class="panel" id="create-link"><h2>Create a new link</h2><form method="post" action="/links">'+hidden('csrf',user.csrf)+'<label class="field" for="mode">Link type</label><select id="mode" name="mode"><option value="direct">Direct link — instant redirect</option><option value="verification">Verification link — 10-second countdown</option></select><label class="field" for="url">Destination URL</label><input id="url" name="url" type="url" required maxlength="2048" placeholder="https://example.com/your-long-url"><label class="field" for="alias">Custom alias (optional)</label><input id="alias" name="alias" maxlength="40" placeholder="my-link"><button class="wide">Create short link →</button></form></section><section class="panel" id="my-links"><div class="row"><h2>My links</h2><span class="muted">'+fmt(filtered.n)+' matching</span></div>'+filter+(rows.length?linkRows(rows,origin,user):'<p>No matching links.</p>')+pagination+'</section>';
+ const body='<div class="hero"><h1>Welcome, '+esc(user.username)+' 👋</h1><p>Manage your short links and see the actual traffic they receive.</p></div><div class="grid">'+card('Total visits',fmt(stats.views))+card('Total links',fmt(stats.links))+card('Completed waits',fmt(totals.n))+card('Ads',user.role==='owner'&&adConfigured(env)?'AdMaven ready':'Owner only')+'</div><nav class="portal-nav" aria-label="Publisher tools"><a href="#create-link">New link</a><a href="#my-links">My links</a><a href="/earnings">Earnings &amp; withdrawals</a><a href="/api-settings">API tools</a></nav><section class="panel" id="create-link"><h2>Create a new link</h2><form method="post" action="/links">'+hidden('csrf',user.csrf)+'<label class="field" for="mode">Link type</label><select id="mode" name="mode"><option value="direct">Direct link — instant redirect</option><option value="verification">Verification link — 10-second countdown</option>'+(user.role==='owner'&&adConfigured(env)?'<option value="monetized">AdMaven — sponsored content locker</option>':'')+'</select><label class="field" for="url">Destination URL</label><input id="url" name="url" type="url" required maxlength="2048" placeholder="https://example.com/your-long-url"><label class="field" for="alias">Custom alias (optional)</label><input id="alias" name="alias" maxlength="40" placeholder="my-link">'+(user.role==='owner'&&adConfigured(env)?'<label class="row" style="justify-content:flex-start;margin-top:12px"><input style="width:auto" type="checkbox" name="rights" value="yes"> I have permission to monetize this destination (AdMaven links only).</label>':'')+'<button class="wide">Create short link →</button></form></section><section class="panel" id="my-links"><div class="row"><h2>My links</h2><span class="muted">'+fmt(filtered.n)+' matching</span></div>'+filter+(rows.length?linkRows(rows,origin,user):'<p>No matching links.</p>')+pagination+'</section>';
  return page(body,'Dashboard',user,error?400:200,notice,error);
 }
 async function admin(env,user){
@@ -125,7 +151,7 @@ async function admin(env,user){
  const links=await all(env.DB,'SELECT l.slug,l.destination,l.active,l.clicks,u.username FROM links l JOIN users u ON u.id=l.user_id ORDER BY l.created DESC LIMIT 50');
  const csrf=hidden('csrf',user.csrf), open=await registrationOpen(env);
  const action=(path,name,val,label)=>'<form method="post" action="'+path+'">'+csrf+hidden(name,val)+'<button class="small danger">'+label+'</button></form>';
- return page('<div class="hero"><span class="pill">OWNER CONTROL</span><h1>Admin dashboard</h1><p>Monitor activity and manage reported links. Advertising is disabled pending approved integration. Monitor real link activity here.</p></div><div class="grid">'+card('Members',stats.users)+card('Links',stats.links)+card('Visits',stats.clicks)+card('Open reports',stats.reports)+'</div><section class="panel"><h2>Verification & advertising</h2><div class="grid">'+card('Timed links',fmt(verification.links))+card('Completed waits',fmt(verification.completed))+card('Google Ad Manager','Pending')+card('Revenue','Not connected')+'</div><p>Ad delivery remains off. Counts are link activity, not paid ad impressions. Google approval and approved ad units are required before integration.</p></section><section class="panel"><h2>Registration</h2><p>Public signups are '+(open?'open':'closed')+'. Open only once you have a moderation process.</p>'+action('/admin/signup','open',open?'0':'1',open?'Close signups':'Open signups')+'</section><section class="panel"><h2>Abuse reports</h2>'+(reports.map(r=>'<div class="linkrow"><strong>'+esc(r.slug)+'</strong><p>'+esc(r.destination)+'<br>'+esc(r.reason)+'</p><div class="actions">'+action('/admin/link','slug',r.slug,r.active===-1?'Enable link':'Disable link')+action('/admin/report','id',r.id,'Resolve report')+'</div></div>').join('')||'<p>No open reports.</p>')+'</section><section class="panel"><h2>Recent links</h2>'+links.map(l=>'<div class="linkrow"><div class="row"><strong>'+esc(l.slug)+' · '+esc(l.username)+'</strong>'+action('/admin/link','slug',l.slug,l.active===-1?'Enable':'Disable')+'</div><p>'+esc(l.destination)+' · '+fmt(l.clicks)+' visits</p></div>').join('')+'</section><section class="panel"><h2>Recent members</h2>'+users.map(v=>'<div class="linkrow row"><span>'+esc(v.username)+' · '+esc(v.role)+'</span>'+(v.role==='owner'?'Owner':action('/admin/user','id',v.id,v.active?'Suspend':'Restore'))+'</div>').join('')+'</section>','Owner',user);
+ return page('<div class="hero"><span class="pill">OWNER CONTROL</span><h1>Admin dashboard</h1><p>Monitor activity and manage reported links. AdMaven sponsored links are owner-only when configured. Monitor real link activity here.</p></div><div class="grid">'+card('Members',stats.users)+card('Links',stats.links)+card('Visits',stats.clicks)+card('Open reports',stats.reports)+'</div><section class="panel"><h2>Verification & advertising</h2><div class="grid">'+card('Timed links',fmt(verification.links))+card('Completed waits',fmt(verification.completed))+card('AdMaven',adConfigured(env)?'Key configured':'Not configured')+card('Revenue','Not connected')+'</div><p>Sponsored links use the external content locker. Counts are link activity, not paid ad impressions. Verify actual earnings in the provider dashboard.</p></section><section class="panel"><h2>Registration</h2><p>Public signups are '+(open?'open':'closed')+'. Open only once you have a moderation process.</p>'+action('/admin/signup','open',open?'0':'1',open?'Close signups':'Open signups')+'</section><section class="panel"><h2>Abuse reports</h2>'+(reports.map(r=>'<div class="linkrow"><strong>'+esc(r.slug)+'</strong><p>'+esc(r.destination)+'<br>'+esc(r.reason)+'</p><div class="actions">'+action('/admin/link','slug',r.slug,r.active===-1?'Enable link':'Disable link')+action('/admin/report','id',r.id,'Resolve report')+'</div></div>').join('')||'<p>No open reports.</p>')+'</section><section class="panel"><h2>Recent links</h2>'+links.map(l=>'<div class="linkrow"><div class="row"><strong>'+esc(l.slug)+' · '+esc(l.username)+'</strong>'+action('/admin/link','slug',l.slug,l.active===-1?'Enable':'Disable')+'</div><p>'+esc(l.destination)+' · '+fmt(l.clicks)+' visits</p></div>').join('')+'</section><section class="panel"><h2>Recent members</h2>'+users.map(v=>'<div class="linkrow row"><span>'+esc(v.username)+' · '+esc(v.role)+'</span>'+(v.role==='owner'?'Owner':action('/admin/user','id',v.id,v.active?'Suspend':'Restore'))+'</div>').join('')+'</section>','Owner',user);
 }
 function publicOrigin(env,url){
  if(env.PUBLIC_BASE_URL){
@@ -135,7 +161,7 @@ function publicOrigin(env,url){
 }
 async function route(req,env,ctx){
  const url=new URL(req.url), path=url.pathname, method=req.method, db=env.DB;
- if(path==='/health')return json({service:'jk-shortlink',configured:ready(env),earning_enabled:false,verification_enabled:true});
+ if(path==='/health')return json({service:'jk-shortlink',configured:ready(env),earning_enabled:false,verification_enabled:true,admaven_configured:adConfigured(env)});
  if(path.startsWith('/ads/'))return new Response(null,{status:410,headers:headers()});
  if(path==='/app.js')return new Response(js,{headers:headers({'content-type':'application/javascript; charset=utf-8'})});
  const canonical=publicOrigin(env,url);
@@ -148,7 +174,7 @@ async function route(req,env,ctx){
  // Public redirects do not require authentication or create a session.
  const match=path.match(/^\/s\/([a-z0-9][a-z0-9_-]{2,39})$/);
  if(match&&['GET','HEAD','POST'].includes(method)){
-  const link=await one(db,'SELECT l.destination,l.active,l.slug,u.active AS owner_active,v.slug AS timed FROM links l JOIN users u ON u.id=l.user_id LEFT JOIN verification_links v ON v.slug=l.slug WHERE l.slug=?',match[1]);
+  const link=await one(db,'SELECT l.destination,l.active,l.slug,u.active AS owner_active,v.slug AS timed,m.locker_url FROM links l JOIN users u ON u.id=l.user_id LEFT JOIN verification_links v ON v.slug=l.slug LEFT JOIN monetized_links m ON m.slug=l.slug WHERE l.slug=?',match[1]);
   if(!link||link.active!==1||link.owner_active!==1)return page('<section class="panel"><h2>Link unavailable</h2><p>This link does not exist or has been disabled.</p><a href="/report?slug='+esc(match[1])+'">Report link</a></section>','Link unavailable',null,404);
   if(method==='POST'){
    if(!link.timed||!sameOrigin(req,url))return page('<h2>Invalid continuation</h2>','Forbidden',null,403);
@@ -163,7 +189,7 @@ async function route(req,env,ctx){
    await run(db,'UPDATE verification_links SET completed=completed+1 WHERE slug=?',link.slug);
    return go(link.destination);
   }
-  if(link.timed&&method==='HEAD')return new Response(null,{status:200,headers:headers({'content-type':'text/html; charset=utf-8'})});
+  if((link.timed||link.locker_url)&&method==='HEAD')return new Response(null,{status:200,headers:headers({'content-type':'text/html; charset=utf-8'})});
   let token=null;
   if(link.timed){
    if(!await rate(env,'verify:'+ip(req),60,60))return page('<h2>Too many requests</h2><p>Try again in one minute.</p>','Wait',null,429);
@@ -176,18 +202,19 @@ async function route(req,env,ctx){
    if(ctx?.waitUntil)ctx.waitUntil(update);else await update;
   }
   if(token)return page(verificationPage(link,token,10),'Continue',null);
+  if(link.locker_url)return page('<div class="verify-shell"><section class="panel verify-card"><h1>Sponsored link</h1><p>This link uses an external AdMaven content locker. The provider may ask you to complete an offer before continuing. You can leave at any time.</p><div class="verify-destination"><span class="muted">Destination website</span><strong>'+esc(new URL(link.destination).hostname)+'</strong></div><a class="btn wide" rel="nofollow sponsored noreferrer" href="'+esc(link.locker_url)+'">Continue to AdMaven</a><p class="verify-note">Do not enter sensitive information or install anything you do not trust.</p><a href="/report?slug='+esc(link.slug)+'">Report this link</a></section></div>','Sponsored link',null);
   return new Response(null,{status:302,headers:headers({location:link.destination})});
  }
  // API keys are only accepted in the Authorization header, never a URL.
  if(path==='/api/v1/shorten'&&method==='POST'){
   const key=req.headers.get('authorization')?.match(/^Bearer (jk_[a-f0-9]{64})$/)?.[1];
   if(!key)return json({error:'Bearer API key required'},401);
-  const user=await one(db,'SELECT u.id FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.hash=? AND u.active=1',await hash(key));
+  const user=await one(db,'SELECT u.id,u.role FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.hash=? AND u.active=1',await hash(key));
   if(!user)return json({error:'Invalid API key'},401);
   if(Number(req.headers.get('content-length')||0)>10000)return json({error:'Request too large'},413);
   let data;try{const raw=await req.text();if(raw.length>10000)throw Error();data=JSON.parse(raw);if(!data||typeof data!=='object')throw Error();}catch{return json({error:'Invalid JSON'},400);}
-  if(data.mode!==undefined&&!['direct','verification'].includes(data.mode))return json({error:'Unsupported link mode; earning is not enabled'},400);
-  try{return json(await createLink(env,user,data.url,data.alias,url.origin,data.mode||'direct'),201)}catch(e){return json({error:e.message},400);}
+  if(data.mode!==undefined&&!['direct','verification','monetized'].includes(data.mode))return json({error:'Unsupported link mode'},400);
+  try{return json(await createLink(env,user,data.url,data.alias,url.origin,data.mode||'direct',data.rights_confirmed===true),201)}catch(e){return json({error:e.message},400);}
  }
  const user=await current(req,env);
  if(method==='GET'){
@@ -196,17 +223,17 @@ async function route(req,env,ctx){
    if(user)return go('/dashboard');
    return page(authForm(path==='/signup',path==='/signup'&&!await registrationOpen(env)),path==='/signup'?'Create account':'Login');
   }
-  if(path==='/terms')return page('<section class="panel"><h1>Terms & privacy</h1><p>Only shorten lawful URLs you are permitted to share. No phishing, malware, scams, harassment, infringing content, spam or deceptive redirects. Abuse may lead to link or account suspension. Ordinary clicks are counted, not verified ad impressions; no earning program is currently active.</p><p>We keep account usernames, password hashes, session tokens in hashed form, URL destinations, aggregate country visit counts, abuse reports and short-lived hashed rate-limit keys. We do not store raw visitor IP addresses in the app. Do not put personal data in aliases. Report issues using the public report form.</p><p>Timed links store a short-lived random token hash and countdown expiry. Advertising is currently disabled. Hosting logs may be processed by Cloudflare. Contact the operator via the report form for account or data requests.</p></section>','Terms & privacy',user);
+  if(path==='/terms')return page('<section class="panel"><h1>Terms & privacy</h1><p>Only shorten lawful URLs you are permitted to share. No phishing, malware, scams, harassment, infringing content, spam or deceptive redirects. Abuse may lead to link or account suspension. Ordinary clicks are counted, not verified ad impressions; no JK publisher payout program is currently active.</p><p>We keep account usernames, password hashes, session tokens in hashed form, URL destinations, aggregate country visit counts, abuse reports and short-lived hashed rate-limit keys. We do not store raw visitor IP addresses in the app. Do not put personal data in aliases. Report issues using the public report form.</p><p>Timed links store a short-lived random token hash and countdown expiry. Owner-created sponsored links use a third-party content locker; its privacy and offer terms apply when you choose to continue. Hosting logs may be processed by Cloudflare. Contact the operator via the report form for account or data requests.</p></section>','Terms & privacy',user);
   if(path==='/report')return page('<section class="panel auth"><h1>Report a link</h1><p>Report unsafe, illegal or misleading destinations.</p><form method="post" action="/report"><label class="field" for="slug">Short link alias (after /s/)</label><input name="slug" id="slug" required maxlength="40" value="'+esc(url.searchParams.get('slug')||'')+'"><label class="field" for="reason">Reason</label><textarea name="reason" id="reason" required maxlength="500" rows="4"></textarea><button class="wide">Submit report</button></form></section>','Report',user);
   if(!user)return go('/login');
   if(path==='/dashboard')return dashboard(env,user,url.origin,'',false,url.searchParams);
   if(path==='/earnings'){
    const stats=await one(db,'SELECT COUNT(*) AS links,COALESCE(SUM(clicks),0) AS views FROM links WHERE user_id=?',user.id);
    const totals=await one(db,'SELECT COALESCE(SUM(v.completed),0) AS n FROM verification_links v JOIN links l ON l.slug=v.slug WHERE l.user_id=?',user.id);
-   return page('<section class="hero"><h1>Publisher earnings</h1><p>Track your link activity. Advertising and withdrawals are not active.</p><a class="btn" href="/dashboard">Back to dashboard</a></section><div class="grid">'+card('Total links',fmt(stats.links))+card('Total visits',fmt(stats.views))+card('Completed waits',fmt(totals.n))+card('Earnings','Not enabled')+'</div><section class="panel"><h2>Advertising status</h2><p>No approved advertising integration is active. Link visits and completed waits are not paid ad impressions.</p></section><section class="panel"><h2>Withdrawals</h2><p>Withdrawals are unavailable until an approved advertising partner provides verifiable revenue and payout rules are published.</p><button disabled>Withdraw unavailable</button></section>','Earnings',user);
+   return page('<section class="hero"><h1>Publisher earnings</h1><p>Track your link activity. Publisher payout accounting is not active.</p><a class="btn" href="/dashboard">Back to dashboard</a></section><div class="grid">'+card('Total links',fmt(stats.links))+card('Total visits',fmt(stats.views))+card('Completed waits',fmt(totals.n))+card('Earnings','Not enabled')+'</div><section class="panel"><h2>Advertising status</h2><p>AdMaven sponsored link creation is owner-only when configured. Actual revenue is reported in the AdMaven publisher dashboard; JK visits and waits are not paid ad impressions.</p></section><section class="panel"><h2>Withdrawals</h2><p>JK withdrawals are not available. The owner can review actual provider revenue and payment eligibility in AdMaven.</p><button disabled>Withdraw unavailable</button></section>','Earnings',user);
   }
   if(path==='/admin')return user.role==='owner'?admin(env,user):page('<h2>Access denied</h2>','Access denied',user,403);
-  if(path==='/api-settings')return page('<section class="panel"><h2>ShortLink API</h2><p>Use your API key only from trusted server-side applications. Never put it in public code. Generate a new key to revoke the previous one.</p><form method="post" action="/api-key">'+hidden('csrf',user.csrf)+'<button>Generate / rotate key</button></form><h2 style="margin-top:24px">API endpoint</h2><p><code>POST '+esc(url.origin)+'/api/v1/shorten</code></p><p><code>Authorization: Bearer YOUR_KEY</code></p><p><code>{"url":"https://example.com","mode":"direct"}</code></p><p>Use <code>mode: verification</code> for a timed browser link. No ad earnings are currently enabled.</p></section>','API',user);
+  if(path==='/api-settings')return page('<section class="panel"><h2>ShortLink API</h2><p>Use your API key only from trusted server-side applications. Never put it in public code. Generate a new key to revoke the previous one.</p><form method="post" action="/api-key">'+hidden('csrf',user.csrf)+'<button>Generate / rotate key</button></form><h2 style="margin-top:24px">API endpoint</h2><p><code>POST '+esc(url.origin)+'/api/v1/shorten</code></p><p><code>Authorization: Bearer YOUR_KEY</code></p><p><code>{"url":"https://example.com","mode":"direct"}</code></p><p>Use <code>mode: verification</code> for a timed browser link. For configured owners, mode monetized requires rights_confirmed: true. No JK payout ledger is enabled.</p></section>','API',user);
   if(path==='/analytics'){
    const slug=url.searchParams.get('slug')||'';
    const l=await one(db,'SELECT slug,clicks,destination FROM links WHERE slug=? AND user_id=?',slug,user.id);
@@ -255,7 +282,7 @@ async function route(req,env,ctx){
  if(!f.csrf||!timingEqual(f.csrf,user.csrf))return page('<h2>Invalid request token</h2>','Forbidden',user,403);
  if(path==='/logout'){await run(db,'DELETE FROM sessions WHERE hash=?',user.session_hash);return go('/',{'set-cookie':cookie('',0)});}
  if(path==='/links'){
-  try{const link=await createLink(env,user,f.url,f.alias,url.origin,f.mode||'direct');return dashboard(env,user,url.origin,'Created: '+link.url);}catch(e){return dashboard(env,user,url.origin,e.message,true);}
+  try{const link=await createLink(env,user,f.url,f.alias,url.origin,f.mode||'direct',f.rights==='yes');return dashboard(env,user,url.origin,'Created: '+link.url);}catch(e){return dashboard(env,user,url.origin,e.message,true);}
  }
  if(path==='/link-toggle'){
   await run(db,'UPDATE links SET active=1-active WHERE slug=? AND user_id=? AND active IN (0,1)',f.slug,user.id);return go('/dashboard');

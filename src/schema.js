@@ -15,5 +15,7 @@ export const schema = [
   "CREATE TABLE IF NOT EXISTS verification_attempts (token_hash TEXT PRIMARY KEY, slug TEXT NOT NULL REFERENCES verification_links(slug), ready_at INTEGER NOT NULL, expires INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS verification_attempts_expiry ON verification_attempts(expires)",
   "INSERT OR IGNORE INTO schema_version(id) VALUES(1)",
-  "INSERT OR IGNORE INTO schema_version(id) VALUES(3)"
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(3)",
+  "CREATE TABLE IF NOT EXISTS monetized_links (slug TEXT PRIMARY KEY REFERENCES links(slug), locker_url TEXT NOT NULL)",
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(4)"
 ];
