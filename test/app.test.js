@@ -65,8 +65,9 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
   assert.equal(opts.headers.Authorization,'Bearer '+(env.ADMAVEN_API_KEY||env.Secret));
   assert.equal(opts.redirect,'error');
   assert.equal(JSON.parse(opts.body).url,'https://example.com/authorized');
+  if(failure==='wrong-target')return Response.json({type:'created',message:[{short:'wrong',destination_url:'https://different.example/'}]});
   if(failure)return Response.json({type:'error',message:'Invalid API key; private response value'},{status:401});
-  return calls===2?Response.json({type:'created',message:[{desturl:'https://speedy-links.com/s?test'}]}):Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
+  return calls===2?Response.json({type:'created',message:[{short:'test',destination_url:'https://example.com/authorized'}]}):Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
  };
  try{
   assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-test',mode:'monetized'},owner)).status,400);
@@ -85,6 +86,7 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
   env.ADMAVEN_API_KEY='preferred-mock-secret';
   assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-preferred',mode:'monetized',rights:'yes'},owner)).status,200);
   assert.equal(calls,2);
+  assert.match(await (await get('/s/sponsored-preferred')).text(),/https:\/\/speedy-links\.com\/s\?test/);
   failure=true;
   const failed=await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-failed',mode:'monetized',rights:'yes'},owner);
   assert.equal(failed.status,400);
@@ -92,6 +94,9 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
   assert.match(failedHtml,/HTTP 401/);
   assert.doesNotMatch(failedHtml,/private response value/);
   assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM links WHERE slug='sponsored-failed'").get().n,0);
+  failure='wrong-target';
+  assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-mismatch',mode:'monetized',rights:'yes'},owner)).status,400);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM links WHERE slug='sponsored-mismatch'").get().n,0);
  }finally{globalThis.fetch=originalFetch;}
  assert.doesNotMatch(await (await get('/dashboard',owner)).text(),/\/ads\/|bauval\.org/);
  assert.doesNotMatch(await (await get('/admin',owner)).text(),/\/ads\/|bauval\.org/);
