@@ -53,6 +53,32 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  let ownerRes=await form('/login',ownerFields,'',{origin:'null','sec-fetch-site':'same-origin'});
  assert.equal(ownerRes.status,303);
  const owner=session(ownerRes), ownerCsrf=await csrf(owner);
+ env.ADMAVEN_API_KEY='mock-secret-not-real';
+ const originalFetch=globalThis.fetch;
+ let calls=0;
+ globalThis.fetch=async (url,opts)=>{
+  calls++;
+  assert.equal(url,'https://publishers.ad-maven.com/api/public/content_locker');
+  assert.equal(opts.headers.Authorization,'Bearer '+env.ADMAVEN_API_KEY);
+  assert.equal(opts.redirect,'error');
+  assert.equal(decodeURIComponent(JSON.parse(opts.body).url),'https://example.com/authorized');
+  return Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
+ };
+ try{
+  assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-test',mode:'monetized'},owner)).status,400);
+  assert.equal(calls,0);
+  assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-test',mode:'monetized',rights:'yes'},owner)).status,200);
+  assert.equal(calls,1);
+  const sponsored=await get('/s/sponsored-test');
+  assert.equal(sponsored.status,200);
+  const markup=await sponsored.text();
+  assert.match(markup,/Sponsored link/);
+  assert.match(markup,/https:\/\/speedy-links\.com\/s\?test/);
+  assert.doesNotMatch(markup,/mock-secret-not-real/);
+  await Promise.all(pending);
+  assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-test',mode:'monetized',rights:'yes'},owner)).status,400);
+  assert.equal(calls,1);
+ }finally{globalThis.fetch=originalFetch;}
  assert.doesNotMatch(await (await get('/dashboard',owner)).text(),/\/ads\/|bauval\.org/);
  assert.doesNotMatch(await (await get('/admin',owner)).text(),/\/ads\/|bauval\.org/);
  assert.equal((await form('/admin/signup',{csrf:ownerCsrf,open:'1'},owner)).status,303);
@@ -60,6 +86,8 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal(memberRes.status,303);
  const member=session(memberRes), memberCsrf=await csrf(member);
  assert.equal((await get('/admin',member)).status,403);
+ assert.equal((await form('/links',{csrf:memberCsrf,url:'https://example.org',mode:'monetized',rights:'yes'},member)).status,400);
+ assert.doesNotMatch(await (await get('/dashboard',member)).text(),/option value="monetized">AdMaven —/);
  assert.equal((await get('/earnings')).status,303);
  assert.match(await (await get('/earnings',member)).text(),/Withdraw unavailable/);
  assert.equal((await form('/links',{csrf:'wrong',url:'https://example.com'},member)).status,403);
