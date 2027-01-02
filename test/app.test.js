@@ -37,6 +37,7 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal(home.status,200);
  const homeHtml=await home.text();
  assert.match(homeHtml,/<h1>JK Shortlink<\/h1>/);
+ assert.match(homeHtml,/<meta name="admaven-placement" content="BpjwFrjk4">/);
  assert.match(homeHtml,/rel="canonical" href="https:\/\/jk.example\/"/);
  assert.match(homeHtml,/"@type":"WebSite"/);
  assert.match(await (await get('/robots.txt')).text(),/Sitemap: https:\/\/jk.example\/sitemap.xml/);
