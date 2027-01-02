@@ -118,6 +118,10 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal(redirect.status,302);assert.equal(redirect.headers.get('location'),'https://example.com/path');
  await Promise.all(pending);
  assert.match(await (await get('/analytics?slug=hello',member)).text(),/Total visits/);
+ const memberDashboard=await (await get('/dashboard',member)).text();
+ assert.match(memberDashboard,/JK Member/);assert.match(memberDashboard,/Today/);assert.match(memberDashboard,/This month/);assert.match(memberDashboard,/Last 7 days/);assert.match(memberDashboard,/Daily tracking from/);assert.match(memberDashboard,/Earnings.*Not enabled/);
+ assert.equal(env.DB.db.prepare('SELECT SUM(views) AS n FROM member_daily_views WHERE user_id=(SELECT id FROM users WHERE username=?)').get('member1').n,1);
+ assert.notEqual(env.DB.db.prepare('SELECT SUM(views) AS n FROM member_daily_views WHERE user_id=(SELECT id FROM users WHERE username=?)').get('mrjk').n,0);
  assert.equal((await form('/admin/link',{csrf:ownerCsrf,slug:'hello'},owner)).status,303);
  assert.equal((await get('/s/hello')).status,404);
  await form('/link-toggle',{csrf:memberCsrf,slug:'hello'},member);
