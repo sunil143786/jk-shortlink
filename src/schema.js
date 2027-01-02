@@ -17,5 +17,8 @@ export const schema = [
   "INSERT OR IGNORE INTO schema_version(id) VALUES(1)",
   "INSERT OR IGNORE INTO schema_version(id) VALUES(3)",
   "CREATE TABLE IF NOT EXISTS monetized_links (slug TEXT PRIMARY KEY REFERENCES links(slug), locker_url TEXT NOT NULL)",
-  "INSERT OR IGNORE INTO schema_version(id) VALUES(4)"
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(4)",
+  "CREATE TABLE IF NOT EXISTS member_daily_views (user_id INTEGER NOT NULL REFERENCES users(id), day INTEGER NOT NULL, views INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day))",
+  "INSERT OR IGNORE INTO settings(name,value) VALUES('daily_tracking_started',strftime('%s','now'))",
+  "INSERT OR IGNORE INTO schema_version(id) VALUES(5)"
 ];
