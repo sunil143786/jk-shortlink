@@ -91,11 +91,28 @@ async function createLocker(env,target,slug,origin){
   response=await fetch('https://publishers.ad-maven.com/api/public/content_locker',{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
    headers:{'Authorization':'Bearer '+adKey(env),'Content-Type':'application/json'},
-   body:JSON.stringify({title:('JK '+slug).slice(0,30),url:encodeURIComponent(target)})
+   body:JSON.stringify({title:('JK '+slug).slice(0,30),url:target})
   });
   data=await response.json();
  }catch{throw Error('AdMaven connection failed. Please try again later.');}
- if(!response.ok||data?.type!=='created'||typeof data.message?.desturl!=='string'){
+ // Accept only an explicit success envelope and an actual HTTPS locker URL.
+ const successWords=['created','success','ok'];
+ const successValue=v=>typeof v==='string'&&successWords.includes(v.toLowerCase());
+ const errorValue=v=>typeof v==='string'&&['error','failed','failure','invalid','rejected'].includes(v.toLowerCase());
+ const success=response.ok&&!errorValue(data?.type)&&!errorValue(data?.status)&&data?.success!==false&&
+  (successValue(data?.type)||successValue(data?.status)||data?.success===true);
+ const urlFields=['desturl','destUrl','dest_url','short_url','shortUrl','locker_url','lockerUrl','link','url'];
+ const envelopes=[data?.message,data?.data,data?.result,data];
+ const candidates=envelopes.flatMap(v=>typeof v==='string'?[v]:v&&typeof v==='object'?urlFields.map(k=>v[k]):[]);
+ let actualLocker;
+ if(success)for(const candidate of candidates){
+  if(typeof candidate!=='string')continue;
+  try{
+   const parsed=new URL(destination(candidate,origin));
+   if(parsed.protocol==='https:'&&parsed.pathname==='/s'&&parsed.search&&!parsed.hash&&parsed.origin!==new URL(target).origin){actualLocker=parsed.href;break;}
+  }catch{}
+ }
+ if(!actualLocker){
   // Never expose provider response text, which may include sensitive values.
   const message=typeof data?.message==='string'?data.message.toLowerCase():'';
   const status=response.status;
@@ -106,13 +123,15 @@ async function createLocker(env,target,slug,origin){
   else if(status===429||/rate limit|too many requests/.test(message))reason='Provider rate limit reached. Try later.';
   else if(/url|destination|domain|link|title/.test(message))reason='Provider rejected the link details or destination.';
   else if(status>=500)reason='AdMaven service error. Try later.';
-  throw Error('AdMaven API (HTTP '+status+'): '+reason);
+  // Return only approved schema names and known status values, never provider text or secrets.
+  const known=['type','status','success','message','data','result','request_time','short','id',...urlFields];
+  const shape=v=>v&&typeof v==='object'?known.filter(k=>Object.prototype.hasOwnProperty.call(v,k)).join(',')||'other':typeof v;
+  const state=v=>successValue(v)||errorValue(v)?v.toLowerCase():typeof v;
+  const diagnostic=reason==='Provider response did not confirm link creation.'?
+    ' [fields: '+shape(data)+'; type: '+state(data?.type)+'; status: '+state(data?.status)+'; message: '+shape(data?.message)+'; data: '+shape(data?.data)+'; result: '+shape(data?.result)+']':'';
+  throw Error('AdMaven API (HTTP '+status+'): '+reason+diagnostic);
  }
- try{
-  const locker=new URL(destination(data.message.desturl,origin));
-  if(locker.protocol!=='https:'||locker.pathname!=='/s'||!locker.search||locker.hash)throw Error();
-  return locker.href;
- }catch{throw Error('AdMaven returned an unexpected link. Contact support.');}
+ return actualLocker;
 }
 async function createLink(env,user,raw,alias,origin,mode="direct",confirmed=false){
  if(!["direct","verification","monetized"].includes(mode))throw Error("Unsupported link mode.");
