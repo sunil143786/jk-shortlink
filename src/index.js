@@ -101,8 +101,15 @@ async function createLocker(env,target,slug,origin){
  const errorValue=v=>typeof v==='string'&&['error','failed','failure','invalid','rejected'].includes(v.toLowerCase());
  const success=response.ok&&!errorValue(data?.type)&&!errorValue(data?.status)&&data?.success!==false&&
   (successValue(data?.type)||successValue(data?.status)||data?.success===true);
- const urlFields=['desturl','destUrl','dest_url','short_url','shortUrl','locker_url','lockerUrl','link','url'];
- const envelopes=[data?.message,data?.data,data?.result,data];
+ const urlFields=['desturl','destUrl','dest_url','short_url','shortUrl','short_link','shortLink','shortened_url','shortenedUrl','locker_url','lockerUrl','link_url','linkUrl','link','url'];
+ const containers=['message','data','result','content_locker','contentLocker','locker','link','links'];
+ const unpack=(value,depth=0)=>{
+  if(depth>3||!value)return [];
+  if(Array.isArray(value))return value.length===1?unpack(value[0],depth+1):[];
+  if(typeof value!=='object')return [value];
+  return [value,...containers.flatMap(key=>typeof value[key]==='object'?unpack(value[key],depth+1):[])];
+ };
+ const envelopes=[...unpack(data?.message),...unpack(data?.data),...unpack(data?.result),data];
  const candidates=envelopes.flatMap(v=>typeof v==='string'?[v]:v&&typeof v==='object'?urlFields.map(k=>v[k]):[]);
  let actualLocker;
  if(success)for(const candidate of candidates){
@@ -125,7 +132,7 @@ async function createLocker(env,target,slug,origin){
   else if(status>=500)reason='AdMaven service error. Try later.';
   // Return only approved schema names and known status values, never provider text or secrets.
   const known=['type','status','success','message','data','result','request_time','short','id',...urlFields];
-  const shape=v=>v&&typeof v==='object'?known.filter(k=>Object.prototype.hasOwnProperty.call(v,k)).join(',')||'other':typeof v;
+  const shape=(v,depth=0)=>Array.isArray(v)?'array '+(v.length===1?'single '+(depth<2?shape(v[0],depth+1):'item'):'multiple or empty'):v&&typeof v==='object'?[...new Set([...known,...containers,'title','background','destination','destination_url','destinationUrl','hash','code','shortcode','short_code','short_id','short_id_url','token'])].filter(k=>Object.prototype.hasOwnProperty.call(v,k)).join(',')||'other':typeof v;
   const state=v=>successValue(v)||errorValue(v)?v.toLowerCase():typeof v;
   const diagnostic=reason==='Provider response did not confirm link creation.'?
     ' [fields: '+shape(data)+'; type: '+state(data?.type)+'; status: '+state(data?.status)+'; message: '+shape(data?.message)+'; data: '+shape(data?.data)+'; result: '+shape(data?.result)+']':'';
