@@ -79,13 +79,18 @@ async function registrationOpen(env){
  const row=await one(env.DB,"SELECT value FROM settings WHERE name='signups'");
  return row?.value==='1'||(!row&&env.SIGNUPS_OPEN==='true');
 }
-const adConfigured=env=>typeof env.ADMAVEN_API_KEY==='string'&&env.ADMAVEN_API_KEY.trim().length>0;
+// This deployment's owner confirmed the existing encrypted binding named Secret is the AdMaven key.
+const adKey=env=>{
+ const preferred=typeof env.ADMAVEN_API_KEY==='string'?env.ADMAVEN_API_KEY.trim():'';
+ return preferred||(env.ADMAVEN_USE_LEGACY_SECRET==='true'&&typeof env.Secret==='string'?env.Secret.trim():'');
+};
+const adConfigured=env=>adKey(env).length>0;
 async function createLocker(env,target,slug,origin){
  let response,data;
  try{
   response=await fetch('https://publishers.ad-maven.com/api/public/content_locker',{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
-   headers:{'Authorization':'Bearer '+env.ADMAVEN_API_KEY.trim(),'Content-Type':'application/json'},
+   headers:{'Authorization':'Bearer '+adKey(env),'Content-Type':'application/json'},
    body:JSON.stringify({title:('JK '+slug).slice(0,30),url:encodeURIComponent(target)})
   });
   data=await response.json();
