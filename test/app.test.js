@@ -58,13 +58,14 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  env.ADMAVEN_USE_LEGACY_SECRET='true';
  assert.equal((await (await get('/health')).json()).admaven_configured,true);
  const originalFetch=globalThis.fetch;
- let calls=0;
+ let calls=0, failure=false;
  globalThis.fetch=async (url,opts)=>{
   calls++;
   assert.equal(url,'https://publishers.ad-maven.com/api/public/content_locker');
   assert.equal(opts.headers.Authorization,'Bearer '+(env.ADMAVEN_API_KEY||env.Secret));
   assert.equal(opts.redirect,'error');
   assert.equal(decodeURIComponent(JSON.parse(opts.body).url),'https://example.com/authorized');
+  if(failure)return Response.json({type:'error',message:'Invalid API key; private response value'},{status:401});
   return Response.json({type:'created',message:{desturl:'https://speedy-links.com/s?test'}});
  };
  try{
@@ -84,6 +85,13 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
   env.ADMAVEN_API_KEY='preferred-mock-secret';
   assert.equal((await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-preferred',mode:'monetized',rights:'yes'},owner)).status,200);
   assert.equal(calls,2);
+  failure=true;
+  const failed=await form('/links',{csrf:ownerCsrf,url:'https://example.com/authorized',alias:'sponsored-failed',mode:'monetized',rights:'yes'},owner);
+  assert.equal(failed.status,400);
+  const failedHtml=await failed.text();
+  assert.match(failedHtml,/HTTP 401/);
+  assert.doesNotMatch(failedHtml,/private response value/);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM links WHERE slug='sponsored-failed'").get().n,0);
  }finally{globalThis.fetch=originalFetch;}
  assert.doesNotMatch(await (await get('/dashboard',owner)).text(),/\/ads\/|bauval\.org/);
  assert.doesNotMatch(await (await get('/admin',owner)).text(),/\/ads\/|bauval\.org/);
