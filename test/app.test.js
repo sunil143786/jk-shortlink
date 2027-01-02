@@ -139,6 +139,8 @@ test('owner login, member signup, link redirect, analytics, API and moderation',
  assert.equal(timedPage.status,200);
  const timedHtml=await timedPage.text();
  assert.match(timedHtml,/data-timer="10"/);
+ assert.match(timedHtml,/Get Link/);
+ assert.match(await (await get('/dashboard',owner)).text(),/Simple link — 10-second countdown/);
  assert.doesNotMatch(timedHtml,/bauval\.org|\/ads\//);
  const token=timedHtml.match(/name="token" value="([a-f0-9]{64})"/)[1];
  assert.equal((await form('/s/timed-link',{token})).status,425);
