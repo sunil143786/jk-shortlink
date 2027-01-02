@@ -119,6 +119,22 @@ async function createLocker(env,target,slug,origin){
    if(parsed.protocol==='https:'&&parsed.pathname==='/s'&&parsed.search&&!parsed.hash&&parsed.origin!==new URL(target).origin){actualLocker=parsed.href;break;}
   }catch{}
  }
+ // The live publisher panel confirms speedy-links.com/s?<short> for this account.
+ // Only reconstruct from a created record whose returned original URL exactly matches the requested URL.
+ if(success&&!actualLocker&&data?.type==='created'){
+  const record=Array.isArray(data.message)&&data.message.length===1?data.message[0]:data.message;
+  if(record&&typeof record.short==='string'&&typeof record.destination_url==='string'){
+   try{
+    if(new URL(record.destination_url).href===target){
+     if(/^[A-Za-z0-9_-]{4,64}$/.test(record.short))actualLocker='https://speedy-links.com/s?'+record.short;
+     else {
+      const shortUrl=new URL(destination(record.short,origin));
+      if(shortUrl.protocol==='https:'&&shortUrl.pathname==='/s'&&shortUrl.search&&!shortUrl.hash&&shortUrl.origin!==new URL(target).origin)actualLocker=shortUrl.href;
+     }
+    }
+   }catch{}
+  }
+ }
  if(!actualLocker){
   // Never expose provider response text, which may include sensitive values.
   const message=typeof data?.message==='string'?data.message.toLowerCase():'';
